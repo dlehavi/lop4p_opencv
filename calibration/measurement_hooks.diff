@@ -1,0 +1,26 @@
+--- a/modules/geometry/src/usac/ransac_solvers.cpp	2026-11-12 02:09:56.678771833 +0200
++++ b/modules/geometry/src/usac/ransac_solvers.cpp	2026-11-12 02:09:56.678893283 +0200
+@@ -397,7 +397,7 @@
+             // the threshold is squared at this point; focal length in pixels from K
+             const double focal = 0.5 * (K1.at<double>(0, 0) + K1.at<double>(1, 1));
+             min_solver = LOP4PSolver::create(points, calib_points, K1,
+-                                             LOP4P_REJECT_FACTOR * std::sqrt(threshold) / focal);
++                                             (getenv("OPENCV_LOP4P_FACTOR") ? atof(getenv("OPENCV_LOP4P_FACTOR")) : LOP4P_REJECT_FACTOR) * std::sqrt(threshold) / focal); // measurement only
+             non_min_solver = DLSPnP::create(points, calib_points, K1);
+         } else if (min_sample_size == 3) {
+             min_solver = P3PSolver::create(points, calib_points, K1);
+@@ -1316,6 +1316,14 @@
+        EstimationMethod estimator) {
+     Ptr<Model> params;
+     setParameters(method, params, estimator, thr, max_iters, conf, inliers.needed());
++    if (getenv("OPENCV_REVIEW_LO")) { // measurement only
++        if (atoi(getenv("OPENCV_REVIEW_LO")) == 0) params->setLocalOptimization(LocalOptimMethod::LOCAL_OPTIM_NULL);
++        else { params->setLocalOptimization(LocalOptimMethod::LOCAL_OPTIM_INNER_AND_ITER_LO); params->setLOIterations(10); params->setLOIterativeIters(0); }
++    }
++    if (getenv("OPENCV_REVIEW_POLISH")) { // measurement only
++        const int n = atoi(getenv("OPENCV_REVIEW_POLISH"));
++        if (n == 0) params->setPolisher(PolishingMethod::NONE_POLISHER); else params->setFinalLSQ(n);
++    }
+     Ptr<RansacOutput> ransac_output;
+     if (run(params, imagePoints, objectPoints,
+             ransac_output, cameraMatrix, noArray(), distCoeffs, noArray())) {

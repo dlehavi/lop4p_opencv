@@ -1,0 +1,2526 @@
+diff --git a/doc/tutorials/calib3d/usac.markdown b/doc/tutorials/calib3d/usac.markdown
+index 98526f6..8bfae87 100644
+--- a/doc/tutorials/calib3d/usac.markdown
++++ b/doc/tutorials/calib3d/usac.markdown
+@@ -173,6 +173,16 @@ components:
+         using Direct Linear Transformation algorithm (PnP with 6 points)
+         framework outputs not only rotation and translation vector but
+         also calibration matrix.
++        With `solvePnPRansac(..., SOLVEPNP_LOP4P)` the minimal solver is the
++        four-point method of @cite lehavi2026p4p (see @ref cv::solveLOP4P).
++        It returns one model per sample, and it first computes a measure
++        of how consistent the four correspondences are, so a sample with
++        a mismatched point is rejected before its model is computed
++        (when the measure is more than 3 times the inlier threshold).
++        This makes each iteration cheaper than with P3P, although a
++        sample needs one point more. With this solver the framework
++        runs without local optimization and polishes the final model
++        on its inliers; @ref calib3d_solvePnP gives the reasons.
+ 
+ Also, the framework can be run in parallel. The parallelization is done
+ in the way that multiple RANSACs are created and they share two atomic
+diff --git a/modules/geometry/CMakeLists.txt b/modules/geometry/CMakeLists.txt
+index d92de29..31401a2 100644
+--- a/modules/geometry/CMakeLists.txt
++++ b/modules/geometry/CMakeLists.txt
+@@ -4,6 +4,8 @@ set(debug_modules "")
+ if(DEBUG_opencv_geometry)
+   list(APPEND debug_modules opencv_highgui)
+ endif()
++ocv_add_dispatched_file(p4p SSE2 AVX2)
++
+ ocv_define_module(geometry opencv_flann ${debug_modules}
+     WRAP java objc python js
+ )
+diff --git a/modules/geometry/doc/geometry.bib b/modules/geometry/doc/geometry.bib
+index 12466c2..0e9b86f 100644
+--- a/modules/geometry/doc/geometry.bib
++++ b/modules/geometry/doc/geometry.bib
+@@ -74,3 +74,13 @@
+   publisher={Springer International Publishing},
+   url={https://www.ecva.net/papers/eccv_2020/papers_ECCV/papers/123460460.pdf}
+ }
++@article{lehavi2026p4p,
++  title={A polynomial formula for the perspective four points problem},
++  author={Lehavi, David and Osserman, Brian},
++  journal={International Journal of Computer Vision},
++  volume={134},
++  pages={133},
++  year={2026},
++  doi={10.1007/s11263-025-02660-8},
++  url={https://doi.org/10.1007/s11263-025-02660-8}
++}
+diff --git a/modules/geometry/doc/solvePnP.markdown b/modules/geometry/doc/solvePnP.markdown
+index 6c429cd..1baa9c1 100644
+--- a/modules/geometry/doc/solvePnP.markdown
++++ b/modules/geometry/doc/solvePnP.markdown
+@@ -123,6 +123,10 @@ It requires 4 coplanar object points defined in the following order:
+   - point 3: [-squareLength / 2, -squareLength / 2, 0]
+ -   cv::SOLVEPNP_SQPNP Method is based on the paper "A Consistently Fast and Globally Optimal Solution to the
+ Perspective-n-Point Problem" by G. Terzakis and M.Lourakis (@cite Terzakis2020SQPnP). It requires 3 or more points.
++-   cv::SOLVEPNP_LOP4P Method is based on the paper of D. Lehavi and B. Osserman "A polynomial formula for the
++perspective four points problem" (@cite lehavi2026p4p). It finds the depths of the four points by explicit
++polynomial formulas, then the pose by absolute orientation. It requires exactly four points, in any configuration
++(coplanar and three collinear points included), and also yields a consistency measure (see cv::solveLOP4P()).
+ 
+ ## P3P
+ 
+@@ -130,11 +134,29 @@ The cv::solveP3P() computes an object pose from exactly 3 3D-2D point correspond
+ 
+ @note The solutions are sorted by reprojection errors (lowest to highest).
+ 
++## LOP4P
++
++The cv::solveLOP4P() computes an object pose from exactly 4 3D-2D point correspondences, and returns a measure, in
++pixels, of how consistent the four correspondences are with each other. The measure comes from the first part of the
++computation, which takes less than a tenth of the time of the whole pose. This makes the method suited to RANSAC:
++samples containing a mismatched point can be rejected cheaply.
++
++For correct correspondences the measure is a few times the image noise, and it is usually far larger when one
++correspondence is wrong; cv::solveLOP4P() describes its distribution. No pose is found when two object points
++coincide or all four lie on one line.
++
++As a single solve on four noisy points, the method typically gives a more accurate pose than cv::SOLVEPNP_P3P, and
++gives a grossly wrong pose more often (most of these are mirror images of the object, which have the same distances
++between the points); cv::solveLOP4P() has the numbers. For one pose from four points cv::SOLVEPNP_P3P and
++cv::SOLVEPNP_AP3P are the safer choice. The method is meant for cv::solvePnPRansac(), where its result matches
++that of P3P in less time (see below).
++
+ ## PnP
+ 
+ The cv::solvePnP() returns the rotation and the translation vectors that transform a 3D point expressed in the object
+ coordinate frame to the camera coordinate frame, using different methods:
+ - P3P methods (cv::SOLVEPNP_P3P, cv::SOLVEPNP_AP3P): need 4 input points to return a unique solution.
++- cv::SOLVEPNP_LOP4P Number of input points must be 4.
+ - cv::SOLVEPNP_IPPE Input points must be >= 4 and object points must be coplanar.
+ - cv::SOLVEPNP_IPPE_SQUARE Special case suitable for marker pose estimation.
+ Number of input points must be 4. Object points must be defined in the following order:
+@@ -154,6 +176,26 @@ Currently, only cv::SOLVEPNP_P3P, cv::SOLVEPNP_AP3P, cv::SOLVEPNP_IPPE, cv::SOLV
+ 
+ The cv::solvePnPRansac() computes the object pose wrt. the camera frame using a RANSAC scheme to deal with outliers.
+ 
++With cv::SOLVEPNP_LOP4P and more than 4 points, cv::solvePnPRansac() runs the USAC framework with samples of 4 points
++and cv::solveLOP4P() as the minimal solver:
++- A sample is rejected before a pose is computed when its consistency measure is more than 3 times
++  `reprojectionError`. The factor 3 is fixed; `reprojectionError`, `iterationsCount` and `confidence` are the
++  parameters users control.
++- The search runs without USAC's local optimization, and the best pose is polished on all its inliers at the end.
++- In tests on 34,560 synthetic scenes (500 points in a cube or on a square of side 2, focal lengths of 400 to 3200
++  pixels, distances of 3 to 24, 30% to 70% outliers, noise of 0.5 or 2 pixels, `reprojectionError` three times the
++  noise) a call took 1.2 ms on average, against 7.3 ms for cv::USAC_DEFAULT (P3P with local optimization).
++  The rotation error had the same median (0.11 degrees) and the same mean (1.3 degrees) with both, and was below
++  3.2 degrees in 95% of the scenes, against 3.0 degrees for cv::USAC_DEFAULT. The mean is far above the median
++  because the pose is more than 5 degrees off in about 3% of the scenes, with either method; these are scenes in
++  which the object is small in the image.
++- The difference at 95% is the effect of local optimization, which took 73% of the time of a call with
++  cv::USAC_DEFAULT. P3P without local optimization had the same errors as cv::SOLVEPNP_LOP4P and took 1.6 times
++  as long.
++- The final polish needs OpenCV built with LAPACK or Eigen. Without them the result is the best pose of a 4-point
++  sample, which is less accurate (in the tests: a median rotation error of 0.6 degrees, against 0.1 with the polish).
++- The camera matrix is required, and `useExtrinsicGuess` is ignored.
++
+ More information can be found in @cite Zuliani2014RANSACFD
+ 
+ ## Pose refinement
+diff --git a/modules/geometry/include/opencv2/geometry/3d.hpp b/modules/geometry/include/opencv2/geometry/3d.hpp
+index b1a495d..4045732 100644
+--- a/modules/geometry/include/opencv2/geometry/3d.hpp
++++ b/modules/geometry/include/opencv2/geometry/3d.hpp
+@@ -398,6 +398,8 @@ enum SolvePnPMethod {
+                               //!<   - point 2: [ squareLength / 2, -squareLength / 2, 0]
+                               //!<   - point 3: [-squareLength / 2, -squareLength / 2, 0]
+     SOLVEPNP_SQPNP       = 6, //!< SQPnP: A Consistently Fast and Globally OptimalSolution to the Perspective-n-Point Problem @cite Terzakis2020SQPnP
++    SOLVEPNP_LOP4P       = 7, //!< Lehavi-Osserman: A polynomial formula for the perspective four points problem @cite lehavi2026p4p \n
++                              //!< Needs exactly 4 points (with solvePnPRansac: samples of 4 points, see @ref solveLOP4P).
+ #ifndef CV_DOXYGEN
+     SOLVEPNP_MAX_COUNT        //!< Used for count
+ #endif
+@@ -982,6 +984,7 @@ Check @ref tutorial_homography "the corresponding tutorial" for more details
+ This function returns the rotation and the translation vectors that transform a 3D point expressed in the object
+ coordinate frame to the camera coordinate frame, using different methods:
+ - P3P methods (@ref SOLVEPNP_P3P, @ref SOLVEPNP_AP3P): need 4 input points to return a unique solution.
++- @ref SOLVEPNP_LOP4P Number of input points must be 4.
+ - @ref SOLVEPNP_IPPE Input points must be >= 4 and object points must be coplanar.
+ - @ref SOLVEPNP_IPPE_SQUARE Special case suitable for marker pose estimation.
+ Number of input points must be 4. Object points must be defined in the following order:
+@@ -1025,6 +1028,8 @@ More information about Perspective-n-Points is described in @ref calib3d_solvePn
+    -   The minimum number of points is 4 in the general case. In the case of @ref SOLVEPNP_P3P and @ref SOLVEPNP_AP3P
+        methods, it is required to use exactly 4 points (the first 3 points are used to estimate all the solutions
+        of the P3P problem, the last one is used to retain the best solution that minimizes the reprojection error).
++   -   With @ref SOLVEPNP_LOP4P method, it is required to use exactly 4 points. With noisy points its typical pose is
++       more accurate than that of the three-point methods, and a grossly wrong pose is more frequent (see @ref solveLOP4P).
+    -   With @ref SOLVEPNP_ITERATIVE method and `useExtrinsicGuess=true`, the minimum number of points is 3 (3 points
+        are sufficient to compute a pose but there are up to 4 solutions). The initial solution should be close to the
+        global solution to converge. The function returns true if some solution is found. User code is responsible for
+@@ -1084,6 +1089,16 @@ makes the function resistant to outliers.
+        is #SOLVEPNP_EPNP. Exceptions are:
+          - if you choose #SOLVEPNP_P3P or #SOLVEPNP_AP3P, these methods will be used.
+          - if the number of input points is equal to 4, #SOLVEPNP_P3P is used.
++   -   With #SOLVEPNP_LOP4P and more than 4 points, the function runs the USAC framework on samples of
++       4 points, with @ref solveLOP4P as the minimal solver. A sample is rejected before a pose is computed
++       when its consistency measure is more than 3 times `reprojectionError` (see @ref solveLOP4P). Unlike
++       with #USAC_DEFAULT, the search runs without local optimization, and the best pose is polished on all
++       its inliers at the end. In tests, local optimization took about 70% of the time of a call and lowered
++       the rotation error that 95% of the scenes stay below by about 0.2 degrees; the median and mean
++       errors were the same without it (see @ref calib3d_solvePnP).
++       This final polish needs OpenCV built with LAPACK or Eigen; without them the result is the best pose
++       of a 4-point sample, which is less accurate. The camera matrix is required, `useExtrinsicGuess` is
++       ignored, and USAC settings (`UsacParams`) are not available with this method.
+    -   The method used to estimate the camera pose using all the inliers is defined by the
+        flags parameters unless it is equal to #SOLVEPNP_P3P or #SOLVEPNP_AP3P. In this case,
+        the method #SOLVEPNP_EPNP will be used instead.
+@@ -1138,6 +1153,80 @@ CV_EXPORTS_W int solveP3P( InputArray objectPoints, InputArray imagePoints,
+                            OutputArrayOfArrays rvecs, OutputArrayOfArrays tvecs,
+                            int flags );
+ 
++/** @brief Finds an object pose \f$ {}^{c}\mathbf{T}_o \f$ from **4** 3D-2D point correspondences, and tells
++how consistent the four correspondences are with each other.
++
++@see @ref calib3d_solvePnP
++
++@param objectPoints Array of object points in the object coordinate space, 4x3 1-channel or
++1x4/4x1 3-channel. vector\<Point3f\> can be also passed here.
++@param imagePoints Array of corresponding image points, 4x2 1-channel or 1x4/4x1 2-channel.
++ vector\<Point2f\> can be also passed here.
++@param cameraMatrix Input camera intrinsic matrix \f$\cameramatrix{A}\f$ .
++@param distCoeffs Input vector of distortion coefficients
++\f$\distcoeffs\f$. If the vector is NULL/empty, the zero distortion coefficients are
++assumed.
++@param rvec Output rotation vector (see @ref Rodrigues ) that, together with tvec, brings points from
++the model coordinate system to the camera coordinate system. Released when no pose is found.
++@param tvec Output translation vector.
++@param depths Optional output: the depths (z coordinates in the camera frame) of the four points, 4x1 CV_64F.
++@return A measure, in pixels, of how consistent the four correspondences are (see below), or +infinity
++when no pose is found.
++
++The method is based on the paper of D. Lehavi and B. Osserman, "A polynomial formula for the
++perspective four points problem" (@cite lehavi2026p4p). It first finds the depths of the four points
++by explicit polynomial formulas, which reduces the problem to absolute orientation, refines the depths by
++three Gauss-Newton steps on the six distance equations, and then finds the pose from the depths (Kabsch's
++method). The polynomial part is evaluated for the four points at once in SIMD registers.
++
++The object points may be coplanar, and three of them may lie on one line. No pose is found when two object
++points coincide or all four lie on one line, since the pose is then not determined. The image rays of
++points 0 and 3 must not be orthogonal to the other rays, which holds for any field of view below 180 degrees.
++
++@par The consistency measure
++The paper's measure \f$m\f$ is the mismatch between the six squared distances of the object points and those
++of the points reconstructed by the polynomial formulas (before refinement), normalized for scale. This
++function returns \f$m\,s^2 f\f$, where \f$s^2 = \frac{1}{6}\sum_{i<j} |u_i - u_j|^2\f$ is the mean squared
++distance between the four unit viewing rays \f$u_i\f$ and \f$f\f$ is the mean of the two focal lengths of
++`cameraMatrix`, in pixels. With this scaling the value can be compared between cameras, between distances of
++the object, and with a threshold in pixels; \f$m\f$ alone grows more than tenfold when the object is four times
++farther away. With an identity camera matrix the value is in normalized image units.
++
++@par
++For correct correspondences whose image points have noise of standard deviation \f$\sigma\f$ per
++coordinate, the value is a few \f$\sigma\f$. In tests on synthetic data the median was \f$2.4\,\sigma\f$:
++between \f$1.5\,\sigma\f$ and \f$3.5\,\sigma\f$ for every camera, distance and shape in which the object
++was more than \f$100\,\sigma\f$ across in the image, and up to \f$8\,\sigma\f$ for smaller objects.
++The distribution has a long tail: a quarter of the correct samples were above \f$7\,\sigma\f$ and a
++tenth above \f$22\,\sigma\f$; such samples give less accurate poses. With one wrong correspondence the
++value is usually far larger (median \f$700\,\sigma\f$), but 5% of such samples were below \f$20\,\sigma\f$.
++
++@par Use in solvePnPRansac()
++With @ref SOLVEPNP_LOP4P, a sample is rejected before its pose is computed when its measure is more than
++3 times `reprojectionError`. With `reprojectionError` at \f$3\,\sigma\f$, this rejected 98% of the samples
++with one wrong correspondence (78% to 100%, depending on the scene) and 20% of the correct samples (10% to
++47%, most when the object is small in the image); RANSAC draws other samples instead. The factor 3 is
++fixed. In tests on synthetic scenes, factors from 1 to 10 gave the same rotation errors (median, mean and
++the value 95% of the scenes stay below), and the smaller factors were faster. Since `reprojectionError` sets both the inlier test and
++this rejection, a larger value loosens both. For a different rule, call solveLOP4P() in your own RANSAC loop.
++
++@par Accuracy of a single solve
++With noisy image points, the typical pose of this method is more accurate than that of a three-point method,
++and a grossly wrong pose is more frequent. In tests on synthetic data (four points in a cube of side 2 at a
++distance of 4 to 8, focal length 800 pixels, noise of 0.5 pixels), the rotation error had a median of 0.42
++degrees and a mean of 5.6 degrees, and was below 24.5 degrees for 95% of the samples; for @ref SOLVEPNP_P3P
++the three values were 0.65, 1.6 and 4.6 degrees. Most of the grossly wrong poses are mirror images: the method
++chooses among the roots of its polynomials by the distances between the points, which are the same for an
++object and its mirror image, and from far away the two project to almost the same image points. A large
++measure warns of part of these cases, not of all of them. For one pose from four points, @ref SOLVEPNP_P3P
++and @ref SOLVEPNP_AP3P are the safer choice. In solvePnPRansac() a wrong pose from one sample costs one
++evaluation and does not change the result.
++ */
++CV_EXPORTS_W double solveLOP4P( InputArray objectPoints, InputArray imagePoints,
++                              InputArray cameraMatrix, InputArray distCoeffs,
++                              OutputArray rvec, OutputArray tvec,
++                              OutputArray depths = noArray() );
++
+ /** @brief Refine a pose (the translation and the rotation that transform a 3D point expressed in the object coordinate frame
+ to the camera coordinate frame) from a 3D-2D point correspondences and starting from an initial solution.
+ 
+@@ -1210,6 +1299,7 @@ CV_EXPORTS_W void solvePnPRefineVVS( InputArray objectPoints, InputArray imagePo
+ This function returns a list of all the possible solutions (a solution is a <rotation vector, translation vector>
+ couple), depending on the number of input points and the chosen method:
+ - P3P methods (@ref SOLVEPNP_P3P, @ref SOLVEPNP_AP3P): 3 or 4 input points. Number of returned solutions can be between 0 and 4 with 3 input points.
++- @ref SOLVEPNP_LOP4P 4 input points. Returns 0 or 1 solution.
+ - @ref SOLVEPNP_IPPE Input points must be >= 4 and object points must be coplanar. Returns 2 solutions.
+ - @ref SOLVEPNP_IPPE_SQUARE Special case suitable for marker pose estimation.
+ Number of input points must be 4 and 2 solutions are returned. Object points must be defined in the following order:
+@@ -1261,6 +1351,8 @@ More information is described in @ref calib3d_solvePnP
+    -   The minimum number of points is 4 in the general case. In the case of @ref SOLVEPNP_P3P and @ref SOLVEPNP_AP3P
+        methods, it is required to use exactly 4 points (the first 3 points are used to estimate all the solutions
+        of the P3P problem, the last one is used to retain the best solution that minimizes the reprojection error).
++   -   With @ref SOLVEPNP_LOP4P method, it is required to use exactly 4 points. With noisy points its typical pose is
++       more accurate than that of the three-point methods, and a grossly wrong pose is more frequent (see @ref solveLOP4P).
+    -   With @ref SOLVEPNP_ITERATIVE method and `useExtrinsicGuess=true`, the minimum number of points is 3 (3 points
+        are sufficient to compute a pose but there are up to 4 solutions). The initial solution should be close to the
+        global solution to converge.
+diff --git a/modules/geometry/misc/p4p/README.md b/modules/geometry/misc/p4p/README.md
+new file mode 100644
+index 0000000..0e4c6ac
+--- /dev/null
++++ b/modules/geometry/misc/p4p/README.md
+@@ -0,0 +1,345 @@
++# LOP4P: notes on the implementation and its tuning
++
++Implementation of the four-point method of D. Lehavi and B. Osserman, "A polynomial formula for the
++perspective four points problem", International Journal of Computer Vision 134, 133 (2026),
++https://doi.org/10.1007/s11263-025-02660-8, as `cv::solveLOP4P` and `cv::SOLVEPNP_LOP4P`.
++Source: `src/p4p.hpp`, `src/p4p.simd.hpp`, `src/p4p.dispatch.cpp`, `src/p4p_q0_coeffs.inl`, and the
++USAC solver in `src/usac/pnp_solver.cpp`.
++
++## How the numbers below are stated
++
++All measurements are on synthetic data, on one core of an Intel Xeon (2.1 GHz, with AVX-512), with OpenCV built with
++Eigen unless a table says otherwise. The programs that produced them are attached to the pull request
++that added the method.
++
++* Rotation error: the angle between the estimated and the true rotation, in degrees.
++* Translation error: the distance between the estimated and the true translation, in percent of the
++  true distance of the object.
++* Each error is given as **median / mean / 95%**. Half of the cases are below the median, 19 of 20
++  are below the 95% value, and the mean is the plain average. The mean is far above the median in
++  every table, because a small share of the poses is grossly wrong (tens of degrees) and dominates it.
++* The statistics are over all cases of a table; none are left out. In the `solvePnPRansac` tables a
++  call without a pose would count as 180 degrees; this did not occur.
++* RANSAC scenes: 500 points in a cube of side 2 or on a square of side 2, focal length 400, 800, 1600 or
++  3200 px, the object 3, 6, 12 or 24 units from the camera, 30%, 50% or 70% wrong matches (image points
++  replaced by random points of the image), Gaussian noise of sigma = 0.5 or 2 px on the others. The
++  inlier threshold (`reprojectionError`) is 3 sigma, or OpenCV's default of 8 px where stated.
++
++The settings that are compared in the `solvePnPRansac` tables:
++
++* `USAC_DEFAULT`: P3P samples; search, local optimization and final polish. What OpenCV users get today.
++* `SOLVEPNP_LOP4P`: four-point samples with early rejection; search and final polish. What this change adds.
++* "Same settings": both solvers under the same USAC stages, to separate the effect of the solver from
++  the effect of the stages (section "USAC settings").
++* A single solve: one `solvePnP` call on exactly four points, no RANSAC.
++
++## Generated code
++
++`src/p4p_q0_coeffs.inl` holds straight-line code for the three coefficients of the quadratic Q0
++(Appendix B of the paper). Regenerate it with
++
++    python3 gen_p4p_q0.py ../../src/p4p_q0_coeffs.inl
++
++Before writing the file, the script makes two checks in exact rational arithmetic:
++
++* its evaluation graph against the polynomials, at random points;
++* the formulas against geometry: for random rational object points, poses and image points, the true
++  squared depths are roots of the four quadratics the solver evaluates (see the next section).
++
++## Design choices
++
++### One formula in four SIMD lanes
++
++The paper gives Q1 and Q2 by relabeling points 0, 1, 2 in Q0, and a separate formula for Q3. Here lanes
++0-2 relabel, and lane 3 moves the optical axis from point 3 to point 0, so that Q0 itself yields the
++depth of point 3 (multiplied by b0 to return to the first frame).
++
++The quadratic of lane 3 is not the paper's Q3. For consistent data both have the true squared depth
++of point 3 as a root (the generator checks this exactly), and their other roots differ. Under noise
++they therefore give slightly different depths for point 3, and a different measure for a given
++sample; over many samples the results are the same. On 20,000 correct and 20,000 wrong samples per
++line (f = 800 px, noise 0.5 px; each pair is lane 3 as here / the paper's Q3):
++
++| object, distance | median measure of correct samples | correct samples kept by the rule | wrong samples rejected | median depth error of kept samples |
++|---|---|---|---|---|
++| cube, 4 | 1.45 / 1.46 px | 81.3 / 81.2 % | 99.0 / 99.0 % | 0.94 / 0.94 % |
++| cube, 16 | 1.10 / 1.08 px | 79.5 / 79.2 % | 99.6 / 99.6 % | 3.20 / 3.18 % |
++| square, 4 | 1.04 / 1.04 px | 83.9 / 83.8 % | 98.3 / 98.4 % | 1.30 / 1.30 % |
++| square, 16 | 0.80 / 0.80 px | 80.1 / 80.2 % | 99.4 / 99.4 % | 3.90 / 3.89 % |
++
++*Why one sample per call.* The other way to use SIMD is to put a different sample in each lane and
++solve many samples per call. That layout is faster per sample: with the same generated code, a
++stand-alone copy of the solver (attached to the pull request) takes 124 ns per sample
++against 207 ns for the layout used here with AVX2, and 93 ns with AVX-512,
++because every step runs in the lanes and wider registers hold more samples. USAC asks its minimal
++solver for one sample at a time, so the solver here uses the four lanes for the four quadratics of
++that sample.
++
++### Three refinement steps
++
++After the closed form, `p4p::refineScales` takes Gauss-Newton steps on the four depths, minimizing the
++mismatch of the six squared distances. Single 4-point solves (f = 800 px, objects 4-8 units away,
++2000 samples each; the samples are those with a raw measure m below 0.1):
++
++| steps | exact coplanar data: poses more than 1e-3 deg off | 0.5 px noise, general position: mean rotation error |
++|---|---|---|
++| 0 (closed form) | 290 of 1969 | 3.9 deg |
++| 1 | 91 | 2.8 deg |
++| 3 (used) | 18 | 2.5 deg |
++| 10 | 7 | 2.5 deg |
++
++Each step costs about 0.4 us.
++
++### Degenerate object points
++
++`p4p::solveScales` reports no solution when two object points coincide or all four lie on one line
++(tolerance: 1e-6 of the size of the object). Before this check, two coincident points gave a wrong
++pose with a moderate measure.
++
++### The returned measure
++
++The paper's measure m (the mismatch of the six squared distances, normalized for scale, before
++refinement) is not comparable between samples: for correct samples it grows in proportion to the
++angular noise (pixel noise / focal length) and about as 1/s^2, where s^2 is the mean squared distance
++between the four unit viewing rays. Its median grew 11 to 14 times when the object was 4 times
++farther away. `cv::solveLOP4P` therefore returns m * s^2 * f, in pixels (f: mean focal length).
++
++On 512,000 synthetic samples (focal length 400-3200 px, objects 3-24 units away, points in a
++cube or on a square, noise sigma 0.25-2 px per coordinate; a wrong sample has one image point replaced
++by a random point of the image), in units of sigma:
++
++| | 1% | 5% | 25% | median | 75% | 90% | 99% |
++|---|---|---|---|---|---|---|---|
++| correct samples | | | | 2.4 | 6.8 | 22 | 243 |
++| one wrong correspondence | 4.8 | 20 | 154 | 716 | | | |
++
++The median of correct samples by setting (128 combinations) was 1.5 to 3.4 where the object was at
++least 100 sigma across in the image (108 settings) and up to 7.7 for smaller objects. Samples in
++the tail give less accurate poses: above the 90th percentile, the sample's own pose was within 2
++degrees of the truth in 31% of cases, against 62% below it.
++
++### A single solve on four points
++
++`solvePnP` with exactly four points, every method on the same points (f = 800 px, 20,000 samples per
++line; "cube": four points in a cube of side 2; "square": four points in a square of side 2).
++
++| scene | method | no pose | rotation error, degrees: median / mean / 95% | translation error, %: median / mean / 95% |
++|---|---|---|---|---|
++| cube, distance 4-8, noise 0.5 px | P3P | 0.04 % | 0.65 / 1.6 / 4.6 | 0.4 / 0.74 / 2.24 |
++|  | LOP4P | none | 0.42 / 5.6 / 24.5 | 0.26 / 1.8 / 5.41 |
++| cube, distance 4-8, noise 2 px | P3P | 0.1 % | 2.6 / 5.7 / 18.6 | 1.6 / 2.7 / 8.39 |
++|  | LOP4P | none | 1.9 / 18.3 / 132 | 1.2 / 8 / 18.7 |
++| cube, distance 12-24, noise 0.5 px | P3P | 0.03 % | 1.9 / 4.3 / 11.6 | 1.1 / 1.9 / 5.75 |
++|  | LOP4P | none | 1.8 / 28.1 / 152 | 1.1 / 4.4 / 14.4 |
++| square, distance 4-8, noise 0.5 px | P3P | 1.7 % | 1.6 / 8.9 / 42.8 | 0.71 / 2.2 / 9.01 |
++|  | LOP4P | none | 1 / 11.3 / 77.9 | 0.45 / 4.5 / 12.2 |
++| square, distance 12-24, noise 0.5 px | P3P | 1.1 % | 8 / 34 / 152 | 2 / 4.7 / 17.4 |
++|  | LOP4P | none | 11 / 36.7 / 153 | 1.7 / 8.9 / 33.6 |
++
++AP3P gave the same numbers as P3P on the cube and nearly the same on the square (within 0.1 degree).
++
++The samples that pass the rule of `solvePnPRansac` for an inlier threshold of 3 sigma (measure at most
++9 sigma), and P3P on the same samples (rotation error, degrees: median / mean / 95%):
++
++| scene | samples kept | LOP4P, kept samples | P3P, the same samples |
++|---|---|---|---|
++| cube, distance 4-8, noise 0.5 px | 83 % | 0.42 / 3 / 2.69 | 0.65 / 1.5 / 4.22 |
++| cube, distance 4-8, noise 2 px | 86 % | 1.8 / 14.7 / 112 | 2.6 / 5.4 / 17.5 |
++| cube, distance 12-24, noise 0.5 px | 78 % | 1.5 / 23.1 / 143 | 1.8 / 3.9 / 10.1 |
++| square, distance 4-8, noise 0.5 px | 85 % | 0.98 / 7.9 / 45.5 | 1.6 / 8.1 / 36.6 |
++| square, distance 12-24, noise 0.5 px | 79 % | 7.9 / 31.4 / 146 | 7.6 / 30.4 / 146 |
++
++LOP4P has the lower median error in most settings and the higher mean and 95% error: its typical pose
++is more accurate than that of P3P, and it returns a grossly wrong pose more often. For the cube at a
++distance of 4-8 with 0.5 px noise, 5.7% of its poses were more than 10 degrees off, and 80% of
++those came from a mirror-image solution: the four points reconstructed from the depths have the opposite
++handedness to the object. The method chooses among the roots of its quadratics by the mismatch of the
++distances between the points, and distances are the same for an object and its mirror image; from far
++away the two also project to almost the same image points. P3P chooses among its solutions by the
++reprojection of the fourth point, which tells the two apart more often.
++
++The measure filters these cases only partly (second table). With little noise and a near object, the
++kept samples have a lower 95% error than P3P on the same samples; in the other settings their 95% error
++is as high as that of P3P or higher.
++
++Consequences. For one pose from four points, `SOLVEPNP_P3P` and `SOLVEPNP_AP3P` are the safer choice, and
++the documentation says so. In `solvePnPRansac` a wrong pose from one sample costs one model evaluation,
++and the results are the same as with P3P (sections below). A handedness test in the choice of the roots
++would remove most mirror-image solutions for objects that are not flat; it would change the measure and
++so the rejection rule, and is not part of this change.
++
++### Early rejection in RANSAC
++
++`solvePnPRansac(..., SOLVEPNP_LOP4P)` runs USAC with the `LOP4PSolver` minimal solver. It rejects a
++sample before computing its pose when
++
++    m * s^2 * f > 3 * t
++
++with t the inlier threshold (`reprojectionError`) in pixels. Rejecting a sample costs about 0.2 us;
++accepting it costs about 3.6 us (refinement 1.4, pose 1.0, USAC's model matrix 0.6), plus the check of
++the model against all points.
++
++With t = 3 sigma, the rule rejected 98% of the wrong samples above (78% to 100% by setting) and 20% of
++the correct ones (10% to 47% by setting; 10% to 29% where the object was at least 100 sigma across).
++The rejected correct samples are less accurate than the kept ones: their own pose was within 2
++degrees in 44% of cases, against 63%.
++
++*Why the factor 3.* `solvePnPRansac` on 5,760 scenes per inlier threshold, with USAC's settings as in
++this change (no local optimization, final polish; next section). "Speed" is the mean time of P3P under
++the same settings divided by the mean time of the line.
++
++Inlier threshold 3 sigma:
++
++| factor | mean time | speed | rotation error, degrees: median / mean / 95% | scenes above 5 degrees |
++|---|---|---|---|---|
++| 1 | 1.15 ms | 1.65 | 0.106 / 1.32 / 3.35 | 3.4 % |
++| 2 | 1.16 ms | 1.64 | 0.106 / 1.33 / 3.32 | 3.3 % |
++| 3 (used) | 1.20 ms | 1.59 | 0.106 / 1.37 / 3.32 | 3.3 % |
++| 5 | 1.28 ms | 1.48 | 0.106 / 1.3 / 3.25 | 3.2 % |
++| 10 | 1.50 ms | 1.27 | 0.106 / 1.32 / 3.15 | 3.2 % |
++| no rejection | 4.25 ms | 0.45 | 0.106 / 1.29 / 3.22 | 3.2 % |
++| P3P, same settings | 1.90 ms | 1.00 | 0.107 / 1.19 / 3.29 | 3.2 % |
++
++Inlier threshold 8 px:
++
++| factor | mean time | speed | rotation error, degrees: median / mean / 95% | scenes above 5 degrees |
++|---|---|---|---|---|
++| 1 | 0.75 ms | 1.71 | 0.106 / 1.36 / 3.46 | 3.6 % |
++| 2 | 0.80 ms | 1.61 | 0.106 / 1.35 / 3.37 | 3.5 % |
++| 3 (used) | 0.87 ms | 1.49 | 0.106 / 1.32 / 3.35 | 3.5 % |
++| 5 | 1.02 ms | 1.27 | 0.106 / 1.33 / 3.31 | 3.5 % |
++| 10 | 1.32 ms | 0.98 | 0.106 / 1.36 / 3.31 | 3.4 % |
++| no rejection | 2.96 ms | 0.44 | 0.106 / 1.32 / 3.35 | 3.4 % |
++| P3P, same settings | 1.29 ms | 1.00 | 0.106 / 1.33 / 3.69 | 3.6 % |
++
++The errors do not differ between the lines beyond sampling noise (0.1 percentage point is 5 scenes).
++Rejection is what makes the solver faster than P3P: without it, it takes 2.2 times as long. The factor 3
++keeps most of the speed and is not at the edge of the range.
++
++### USAC settings: no local optimization, final polish
++
++USAC's default (`USAC_DEFAULT`) adds two things to the search. Local optimization: each time a better
++pose is found, it solves up to 10 times on random groups of 12 inliers with the non-minimal solver
++(DLS). Final polish: after the search, it solves on all the inliers of the best pose (3 rounds for
++PnP). Both need OpenCV built with LAPACK or Eigen; otherwise the DLS solver returns nothing.
++
++Each cell: mean time per call; rotation error median / mean / 95%; share of scenes above 5 degrees.
++
++Inlier threshold 3 sigma, 11,520 scenes:
++
++| USAC stages | P3P | LOP4P | time of P3P / time of LOP4P |
++|---|---|---|---|
++| search only | 0.99 ms; 0.715 / 4.16 / 12.7 deg; 11.4 % | 0.34 ms; 0.583 / 4.33 / 13.1 deg; 10.3 % | 2.95 |
++| search + final polish, 1 round | 1.43 ms; 0.163 / 1.41 / 3.9 deg; 3.8 % | 0.78 ms; 0.138 / 1.45 / 3.37 deg; 3.3 % | 1.83 |
++| search + final polish, 3 rounds (as `SOLVEPNP_LOP4P` runs) | 1.89 ms; 0.105 / 1.23 / 3.26 deg; 3.3 % | 1.20 ms; 0.105 / 1.35 / 3.11 deg; 3.1 % | 1.57 |
++| search + final polish, 7 rounds | 1.88 ms; 0.105 / 1.23 / 3.26 deg; 3.3 % | 1.21 ms; 0.105 / 1.35 / 3.11 deg; 3.1 % | 1.55 |
++| search + local optimization | 6.42 ms; 0.339 / 2.32 / 6.14 deg; 6.2 % | 5.43 ms; 0.419 / 2.95 / 7.37 deg; 7.0 % | 1.18 |
++| search + local optimization + final polish (as `USAC_DEFAULT` runs) | 7.11 ms; 0.104 / 1.21 / 3.03 deg; 3.0 % | 6.17 ms; 0.105 / 1.26 / 2.93 deg; 2.9 % | 1.15 |
++
++Inlier threshold 8 px, 5,760 scenes:
++
++| USAC stages | P3P | LOP4P | time of P3P / time of LOP4P |
++|---|---|---|---|
++| search only | 0.76 ms; 0.823 / 4.91 / 16.7 deg; 13.9 % | 0.39 ms; 0.644 / 5.18 / 18.2 deg; 12.8 % | 1.98 |
++| search + final polish, 1 round | 1.22 ms; 0.113 / 1.43 / 4 deg; 3.8 % | 0.83 ms; 0.109 / 1.38 / 3.41 deg; 3.5 % | 1.46 |
++| search + final polish, 3 rounds (as `SOLVEPNP_LOP4P` runs) | 1.34 ms; 0.106 / 1.33 / 3.69 deg; 3.6 % | 0.92 ms; 0.106 / 1.32 / 3.35 deg; 3.5 % | 1.46 |
++| search + final polish, 7 rounds | 1.34 ms; 0.106 / 1.33 / 3.69 deg; 3.6 % | 0.92 ms; 0.106 / 1.32 / 3.35 deg; 3.5 % | 1.45 |
++| search + local optimization | 5.55 ms; 0.463 / 3.11 / 9.42 deg; 8.7 % | 4.81 ms; 0.49 / 3.82 / 11.2 deg; 8.9 % | 1.16 |
++| search + local optimization + final polish (as `USAC_DEFAULT` runs) | 6.05 ms; 0.106 / 1.27 / 3.44 deg; 3.5 % | 5.31 ms; 0.105 / 1.38 / 3.22 deg; 3.3 % | 1.14 |
++
++Local optimization takes 5.2 ms per call with P3P (73% of the time of `USAC_DEFAULT`) and 5.0 ms
++with LOP4P. With the final polish on, it lowers the 95% value of the rotation error from 3.26 to 3.03
++degrees (P3P, threshold 3 sigma) and the share of scenes above 5 degrees from 3.3% to 3.0%; the median and
++the mean stay the same within sampling noise. Local optimization without the final polish is worse than
++the final polish alone. LOP4P therefore runs with "search + final polish, 3 rounds" (`setParameters` in
++`src/usac/ransac_solvers.cpp`); 7 rounds give the same errors.
++
++Under these settings LOP4P is 1.6 times faster than P3P at 3 sigma and 1.5 times at 8 px, with the same
++errors: at 3 sigma the difference of the mean rotation errors, LOP4P minus P3P, is +0.11 degrees (95%
++interval -0.04 to +0.27), and that of the 95% values -0.15 (-0.32 to -0.00). With the search alone the
++factor is 3.0, and with all of USAC's default stages 1.2: the more the refinement stages
++cost, the less the solver matters. The same settings would make P3P 3.8 times faster than under
++`USAC_DEFAULT`; that is outside this change.
++
++### `SOLVEPNP_LOP4P` against `USAC_DEFAULT`
++
++The code as it is, on 34,560 scenes per threshold.
++
++Inlier threshold 3 sigma:
++
++| | `USAC_DEFAULT` (P3P) | `SOLVEPNP_LOP4P` |
++|---|---|---|
++| time per call, ms: median / mean / 95% | 5.91 / 7.26 / 13.8 | 1.07 / 1.24 / 2.12 |
++| rotation error, degrees: median / mean / 95% | 0.105 / 1.28 / 2.99 | 0.106 / 1.27 / 3.2 |
++| translation error, %: median / mean / 95% | 0.0508 / 0.381 / 1.81 | 0.0502 / 0.393 / 1.87 |
++| scenes with rotation error above 5 degrees | 3.07 % | 3.17 % |
++| scenes without a pose | none | none |
++
++Inlier threshold 8 px (OpenCV's default):
++
++| | `USAC_DEFAULT` (P3P) | `SOLVEPNP_LOP4P` |
++|---|---|---|
++| time per call, ms: median / mean / 95% | 5.33 / 6.21 / 11.1 | 0.808 / 0.946 / 2.06 |
++| rotation error, degrees: median / mean / 95% | 0.106 / 1.36 / 3.3 | 0.106 / 1.39 / 3.42 |
++| translation error, %: median / mean / 95% | 0.0507 / 0.421 / 1.96 | 0.0506 / 0.427 / 2 |
++| scenes with rotation error above 5 degrees | 3.41 % | 3.39 % |
++| scenes without a pose | none | none |
++
++* Time: 5.9 times shorter in the mean at 3 sigma, 6.6 times at 8 px.
++* The median and the mean of the rotation error are the same for both methods. The difference of the
++  means, LOP4P minus P3P, is -0.01 degrees at 3 sigma (95% interval -0.11 to +0.08) and +0.03 at 8 px
++  (-0.06 to +0.12).
++* The 95% value is higher with LOP4P, by 0.20 degrees at 3 sigma (interval 0.11 to 0.28) and 0.11 at 8 px
++  (0.01 to 0.23). This is the price of running without local optimization (previous section).
++* The share of scenes above 5 degrees differs by +0.10 percentage points at 3 sigma (interval -0.03 to
++  +0.23) and -0.02 at 8 px (-0.14 to +0.11).
++
++Where the errors come from (threshold 3 sigma; rotation error median / mean / 95%, and the share of
++scenes above 5 degrees):
++
++| width of the object in the image | scenes | `USAC_DEFAULT` (P3P) | `SOLVEPNP_LOP4P` |
++|---|---|---|---|
++| below 100 sigma | 7,560 | 0.974 / 5.15 / 13.6; 13.3 % | 1.01 / 5.14 / 14.1; 13.8 % |
++| 100 sigma to 400 sigma | 12,960 | 0.151 / 0.36 / 1.02; 0.4 % | 0.152 / 0.328 / 1.06; 0.4 % |
++| above 400 sigma | 14,040 | 0.0276 / 0.0494 / 0.141; 0.0 % | 0.0273 / 0.0516 / 0.144; 0.0 % |
++
++| object | distance | `USAC_DEFAULT` (P3P) | `SOLVEPNP_LOP4P` |
++|---|---|---|---|
++| cube | 3 | 0.0255 / 0.0591 / 0.218; 0.0 % | 0.0255 / 0.0587 / 0.215; 0.0 % |
++| cube | 6 | 0.0515 / 0.145 / 0.611; 0.0 % | 0.0518 / 0.147 / 0.603; 0.0 % |
++| cube | 12 | 0.117 / 0.373 / 1.61; 0.6 % | 0.118 / 0.387 / 1.68; 0.7 % |
++| cube | 24 | 0.262 / 1.05 / 5.04; 5.0 % | 0.264 / 1.12 / 5.51; 5.6 % |
++| square | 3 | 0.0418 / 0.124 / 0.447; 0.1 % | 0.0415 / 0.123 / 0.454; 0.0 % |
++| square | 6 | 0.0991 / 0.359 / 1.38; 0.7 % | 0.1 / 0.359 / 1.41; 0.7 % |
++| square | 12 | 0.236 / 1.23 / 3.76; 3.4 % | 0.235 / 1.51 / 3.86; 3.6 % |
++| square | 24 | 0.578 / 6.92 / 33.2; 14.7 % | 0.589 / 6.45 / 27.5; 14.7 % |
++
++The width of the object in the image is 2 f / distance. The mean error is about 12 times the median
++because of the scenes with a small object, above all a flat one: such an object has a second pose that
++fits the image almost as well, and with noise that pose can be the better fit. Both methods are more
++than 5 degrees off on mostly the same scenes: 838 with both, 222 only with P3P, 256 only with LOP4P.
++
++Without LAPACK and Eigen neither refinement does anything, for both solvers, and the result is the
++best pose of a minimal sample:
++
++| | `USAC_DEFAULT` (P3P), 3 sigma | `SOLVEPNP_LOP4P`, 3 sigma | `USAC_DEFAULT` (P3P), 8 px | `SOLVEPNP_LOP4P`, 8 px |
++|---|---|---|---|---|
++| time per call, ms: median / mean / 95% | 0.567 / 0.993 / 2.7 | 0.176 / 0.326 / 0.942 | 0.453 / 0.772 / 1.99 | 0.184 / 0.366 / 1.29 |
++| rotation error, degrees: median / mean / 95% | 0.703 / 4.15 / 12.5 | 0.584 / 4.31 / 12.1 | 0.823 / 4.85 / 15.9 | 0.627 / 4.97 / 15.3 |
++| translation error, %: median / mean / 95% | 0.352 / 1.07 / 4.51 | 0.292 / 0.942 / 3.96 | 0.41 / 1.28 / 5.39 | 0.31 / 1.06 / 4.51 |
++| scenes with rotation error above 5 degrees | 11.17 % | 10.41 % | 13.61 % | 12.07 % |
++| scenes without a pose | none | none | none | none |
++
++### SPRT timing constant
++
++USAC's SPRT uses the time of one estimation relative to checking one point. A rejected sample costs
++about 60 point checks and an accepted one about 1200; the constant 300 matches an acceptance rate of
++about a quarter. Values of 150, 300 and 1000 gave identical results in a test on 11,520 scenes, made before the
++USAC settings above were chosen.
++
++## What users control
++
++The factor 3, the timing constant and the USAC settings are fixed. Users control the rejection through
++`reprojectionError`, which sets both the inlier test and, through the rule above, the rejection
++threshold, and the search through `iterationsCount` and `confidence`. A different rule needs a custom
++RANSAC loop around `cv::solveLOP4P`, which returns the measure.
+diff --git a/modules/geometry/misc/p4p/gen_p4p_q0.py b/modules/geometry/misc/p4p/gen_p4p_q0.py
+new file mode 100644
+index 0000000..92ea6ae
+--- /dev/null
++++ b/modules/geometry/misc/p4p/gen_p4p_q0.py
+@@ -0,0 +1,285 @@
++#!/usr/bin/env python3
++# This file is part of OpenCV project.
++# It is subject to the license terms in the LICENSE file found in the top-level directory
++# of this distribution and at http://opencv.org/license.html.
++"""Generate modules/geometry/src/p4p_q0_coeffs.inl: straight-line C++ for the coefficients
++X00, X01, X02 of the quadratic Q0 of D. Lehavi and B. Osserman, "A polynomial formula for the
++perspective four points problem" (IJCV, arXiv:2501.13058).
++
++The polynomials are those of Appendix B of the paper (embedded below). The evaluation graph is
++built by a Horner-style recursion (node = variable * child0 + child1), as in the authors'
++reference implementation, with these changes:
++  * repeated sub-polynomials are recognised by a canonical (sorted) key;
++  * one table of shared nodes serves all three coefficients;
++  * the variable factored out at each step is the one occurring at its top degree in the most
++    terms, ties broken by a fixed order (PRIORITY below) found by a random search over orders
++    (303 nodes in total; the paper's Remark 6.1 reports 113 + 150 + 122 = 385 for separate graphs).
++Two checks are made before the code is written, both in exact rational arithmetic:
++  * the evaluation graph against the polynomials, at random points;
++  * the formulas against geometry: for random rational object points, poses and image points (so
++    that the data are consistent), the true squared depths are roots of Q0 with the indices
++    shifted (lanes 0-2 of the solver) and of Q0 after exchanging the roles of points 0 and 3
++    (lane 3 of the solver, which replaces the paper's Q3).
++
++Usage: python3 gen_p4p_q0.py ../../src/p4p_q0_coeffs.inl
++"""
++import random
++import re
++import sys
++from fractions import Fraction
++
++# Coefficients of Q0 from Appendix B of the paper (output of the Singular code in Appendix A).
++X0 = [
++    (
++        "c0^2a0b1d0d1-2c0c1a0b1d0d1+c1^2a0b1d0d1+c0^2a1b1d0d1-2c0c1a1b1d0d1+c1^2a1b1d0d1-c0^2a2b1d0"
++        "d1+2c0c1a2b1d0d1-c1^2a2b1d0d1+2c0a0a2b1d0d1-2c1a0a2b1d0d1+2c0a1a2b1d0d1-2c1a1a2b1d0d1-2c0a"
++        "2^2b1d0d1+2c1a2^2b1d0d1+a0a2^2b1d0d1+a1a2^2b1d0d1-a2^3b1d0d1-c0^2a0b1b2d2+2c0c1a0b1b2d2-c1"
++        "^2a0b1b2d2-c0a0^2b1b2d2+c1a0^2b1b2d2+c0^2a1b1b2d2-2c0c1a1b1b2d2+c1^2a1b1b2d2+2c0a0a1b1b2d2"
++        "-2c1a0a1b1b2d2-c0a1^2b1b2d2+c1a1^2b1b2d2+c0^2a2b1b2d2-2c0c1a2b1b2d2+c1^2a2b1b2d2-a0^2a2b1b"
++        "2d2+2a0a1a2b1b2d2-a1^2a2b1b2d2+c0a2^2b1b2d2-c1a2^2b1b2d2+a0a2^2b1b2d2-a1a2^2b1b2d2-2c0^2a1"
++        "d0^2d2+4c0c1a1d0^2d2-2c1^2a1d0^2d2+2a1a2^2d0^2d2-c0a0^2b1b2-c1a0^2b1b2+2c0a0a1b1b2+2c1a0a1"
++        "b1b2-c0a1^2b1b2-c1a1^2b1b2+2c0a0a2b1b2+2c1a0a2b1b2+a0^2a2b1b2-2c0a1a2b1b2-2c1a1a2b1b2-2a0a"
++        "1a2b1b2+a1^2a2b1b2-c0a2^2b1b2-c1a2^2b1b2-2a0a2^2b1b2+2a1a2^2b1b2+a2^3b1b2+4c0a1a2d0^2+4c1a"
++        "1a2d0^2-4a1a2^2d0^2-4c0a0a2d0d1-4c0a1a2d0d1+4c0a2^2d0d1+2c0a0^2b2d2-4c0a0a1b2d2+2c0a1^2b2d"
++        "2-2c0a2^2b2d2"
++    ),
++    (
++        "-4c0a0b0b1d0d1+4c1a0b0b1d0d1-4c0a1b0b1d0d1+4c1a1b0b1d0d1+4c0a2b0b1d0d1-4c1a2b0b1d0d1-4a0a2"
++        "b0b1d0d1-4a1a2b0b1d0d1+4a2^2b0b1d0d1-2c0^2b0b1b2d2+4c0c1b0b1b2d2-2c1^2b0b1b2d2+2a0^2b0b1b2"
++        "d2-4a0a1b0b1b2d2+2a1^2b0b1b2d2-4c0a2b0b1b2d2+4c1a2b0b1b2d2-4a0a2b0b1b2d2+4a1a2b0b1b2d2+2c0"
++        "^2b0d0^2d2-4c0c1b0d0^2d2+2c1^2b0d0^2d2+4c0a1b0d0^2d2-4c1a1b0d0^2d2-4a1a2b0d0^2d2-2a2^2b0d0"
++        "^2d2+2c0^2b1d1^2d2-4c0c1b1d1^2d2+2c1^2b1d1^2d2+4c0a0b1d1^2d2-4c1a0b1d1^2d2+4a0a2b1d1^2d2-2"
++        "a2^2b1d1^2d2-4c0^2d0d1d2^2+8c0c1d0d1d2^2-4c1^2d0d1d2^2+4a0a2d0d1d2^2+4a1a2d0d1d2^2+2c0^2b2"
++        "d2^3-4c0c1b2d2^3+2c1^2b2d2^3-2a0^2b2d2^3+4a0a1b2d2^3-2a1^2b2d2^3-4c0a0b0b1b2-4c1a0b0b1b2+4"
++        "c0a1b0b1b2+4c1a1b0b1b2+4c0a2b0b1b2+4c1a2b0b1b2+4a0a2b0b1b2-4a1a2b0b1b2-4a2^2b0b1b2-4c0a1b0"
++        "d0^2-4c1a1b0d0^2-4c0a2b0d0^2-4c1a2b0d0^2+4a1a2b0d0^2+4a2^2b0d0^2+4c0a0b0d0d1+4c0a1b0d0d1-4"
++        "c0a2b0d0d1+4a0a2b0d0d1+4a1a2b0d0d1-4a2^2b0d0d1-4c1a0b1d0d1-4c1a1b1d0d1+4c1a2b1d0d1+4a0a2b1"
++        "d0d1+4a1a2b1d0d1-4a2^2b1d0d1+4c0a0b1d1^2+4c1a0b1d1^2-4c0a2b1d1^2-4c1a2b1d1^2-4a0a2b1d1^2+4"
++        "a2^2b1d1^2+4c0a0b0b2d2-2a0^2b0b2d2-4c0a1b0b2d2+4a0a1b0b2d2-2a1^2b0b2d2+4c0a2b0b2d2+2a2^2b0"
++        "b2d2+4c1a0b1b2d2-2a0^2b1b2d2-4c1a1b1b2d2+4a0a1b1b2d2-2a1^2b1b2d2-4c1a2b1b2d2+2a2^2b1b2d2+8"
++        "c1a1d0^2d2+8c0a2d0d1d2+8c1a2d0d1d2-8a0a2d0d1d2-8a1a2d0d1d2-8c0a0d1^2d2+4a0^2b2d2^2-8a0a1b2"
++        "d2^2+4a1^2b2d2^2-4c0a2b2d2^2-4c1a2b2d2^2"
++    ),
++    (
++        "4a0b0^2b1d0d1+4a1b0^2b1d0d1-4a2b0^2b1d0d1+4c0b0^2b1b2d2-4c1b0^2b1b2d2+4a0b0^2b1b2d2-4a1b0^"
++        "2b1b2d2-4c0b0^2d0^2d2+4c1b0^2d0^2d2+4a2b0^2d0^2d2-4c0b0b1d1^2d2+4c1b0b1d1^2d2-8a0b0b1d1^2d"
++        "2+4a2b0b1d1^2d2+8c0b0d0d1d2^2-8c1b0d0d1d2^2-4a0b0d0d1d2^2-4a1b0d0d1d2^2-4a2b0d0d1d2^2-4c0b"
++        "0b2d2^3+4c1b0b2d2^3-4a0b0b2d2^3+4a1b0b2d2^3+8a0d1^2d2^3-4c0b0^2b1b2-4c1b0^2b1b2+4a2b0^2b1b"
++        "2+4c0b0^2d0^2+4c1b0^2d0^2-4a2b0^2d0^2-4a0b0^2d0d1-4a1b0^2d0d1+4a2b0^2d0d1-4a0b0b1d0d1-4a1b"
++        "0b1d0d1+4a2b0b1d0d1+4c0b0b1d1^2+4c1b0b1d1^2-4a2b0b1d1^2-4a0b0^2b2d2+4a1b0^2b2d2-4a2b0^2b2d"
++        "2+8c1b0b1b2d2-4a0b0b1b2d2+4a1b0b1b2d2-4a2b0b1b2d2-8c1b0d0^2d2-8c0b0d0d1d2-8c1b0d0d1d2+8a0b"
++        "0d0d1d2+8a1b0d0d1d2+8a0b0d1^2d2-8c1b1d1^2d2+8a0b1d1^2d2+4c0b0b2d2^2+4c1b0b2d2^2+8a0b0b2d2^"
++        "2-8a1b0b2d2^2+4a2b0b2d2^2+16c1d0d1d2^2-16a0d1^2d2^2-8c1b2d2^3"
++    ),
++]
++
++BASES = "acbd"          # variable index = 3 * BASES.index(letter) + digit
++NAMES = [f"{l}{i}" for l in BASES for i in range(3)]
++
++
++def parse_poly(s):
++    poly = {}
++    for m in re.finditer(r"([+-]?)(\d*)((?:[acbd]\d(?:\^\d)?)+)", s):
++        sign = -1 if m.group(1) == "-" else 1
++        k = sign * (int(m.group(2)) if m.group(2) else 1)
++        e = [0] * 12
++        for f in re.finditer(r"([acbd])(\d)(?:\^(\d))?", m.group(3)):
++            e[3 * BASES.index(f.group(1)) + int(f.group(2))] += int(f.group(3) or 1)
++        e = tuple(e)
++        assert e not in poly, "duplicate monomial"
++        poly[e] = k
++    # sanity: the regex consumed the whole string
++    assert len(re.sub(r"([+-]?)(\d*)((?:[acbd]\d(?:\^\d)?)+)", "", s)) == 0
++    return poly
++
++
++PRIORITY = [1, 3, 6, 11, 7, 9, 2, 8, 10, 5, 0, 4]
++
++
++class Dag:
++    def __init__(self, rule="frequency"):
++        self.rule = rule
++        self.memo = {}     # canonical key -> node id
++        self.nodes = []    # (var, mul_child, add_child or None); child = int node id or ('k', const)
++
++    def build(self, terms):
++        if len(terms) == 1:
++            (e, k), = terms.items()
++            if not any(e):
++                return ("k", k)
++        key = tuple(sorted(terms.items()))
++        if key in self.memo:
++            return self.memo[key]
++        maxd = [max(e[i] for e in terms) for i in range(12)]
++        cand = [i for i in range(12) if maxd[i] > 0]
++        if self.rule == "original":
++            # the original rule: smallest (max - min) degree spread, ties to the
++            # later variable
++            mind = [min(e[i] for e in terms) for i in range(12)]
++            v = min(cand, key=lambda i: (maxd[i] - mind[i], -i))
++        else:
++            # factor out the variable that occurs at its top degree in the most
++            # terms; ties by a fixed priority found by a random search over
++            # 400 orders: 303 nodes instead of 326
++            v = max(cand, key=lambda i: (sum(1 for e in terms if e[i] == maxd[i]),
++                                         -PRIORITY[i]))
++        top = maxd[v]
++        mul, add = {}, {}
++        for e, k in terms.items():
++            if e[v] == top:
++                e2 = list(e); e2[v] -= 1
++                mul[tuple(e2)] = k
++            else:
++                add[e] = k
++        m = self.build(mul)
++        a = self.build(add) if add else None
++        self.nodes.append((v, m, a))
++        nid = len(self.nodes) - 1
++        self.memo[key] = nid
++        return nid
++
++    def eval(self, root, x):
++        vals = []
++        for v, m, a in self.nodes:
++            mv = Fraction(m[1]) if isinstance(m, tuple) else vals[m]
++            av = 0 if a is None else (Fraction(a[1]) if isinstance(a, tuple) else vals[a])
++            vals.append(x[v] * mv + av)
++        return vals[root]
++
++
++def eval_poly(poly, x):
++    tot = Fraction(0)
++    for e, k in poly.items():
++        t = Fraction(k)
++        for i, p in enumerate(e):
++            if p:
++                t *= x[i] ** p
++        tot += t
++    return tot
++
++
++def operand(c, consts):
++    if isinstance(c, tuple):
++        consts.add(c[1])
++        return f"K{'m' if c[1] < 0 else ''}{abs(c[1])}"
++    return f"t{c}"
++
++
++def emit(dag, roots, out_path, counts):
++    consts = set()
++    body = []
++    for nid, (v, m, a) in enumerate(dag.nodes):
++        x = f"in[{v}]"
++        if isinstance(m, tuple) and m[1] == 1:
++            expr = f"p4p_add({x}, {operand(a, consts)})" if a is not None else x
++        elif isinstance(m, tuple) and m[1] == -1:
++            expr = f"p4p_sub({operand(a, consts)}, {x})" if a is not None else f"p4p_neg({x})"
++        elif a is None:
++            expr = f"p4p_mul({x}, {operand(m, consts)})"
++        else:
++            expr = f"p4p_mad({x}, {operand(m, consts)}, {operand(a, consts)})"
++        body.append(f"    const Lanes t{nid} = {expr};  // {NAMES[v]}")
++    head = [
++        "// This file is part of OpenCV project.",
++        "// It is subject to the license terms in the LICENSE file found in the top-level directory",
++        "// of this distribution and at http://opencv.org/license.html.",
++        "",
++        "// Generated by modules/geometry/misc/p4p/gen_p4p_q0.py -- do not edit.",
++        "// Coefficients X00, X01, X02 of Q0 (Lehavi-Osserman, arXiv:2501.13058,",
++        "// Appendix B) as one straight-line program with shared subexpressions.",
++        f"// {len(dag.nodes)} nodes in total. One graph per coefficient, built by the paper's rule with",
++        f"// sorted keys, needs {counts[0]} + {counts[1]} + {counts[2]}; the paper's Remark 6.1 reports 113 + 150 + 122.",
++        "// in[] = a0 a1 a2 c0 c1 c2 b0 b1 b2 d0 d1 d2. Lanes and the p4p_* functions: see p4p.simd.hpp.",
++        "static inline void p4pEvalQ0Coeffs(const Lanes* in, Lanes& x0, Lanes& x1, Lanes& x2)",
++        "{",
++    ]
++    for k in sorted(consts):
++        name = f"K{'m' if k < 0 else ''}{abs(k)}"
++        head.append(f"    const Lanes {name} = p4p_splat({float(k)!r});")
++    tail = [f"    x0 = t{roots[0]};", f"    x1 = t{roots[1]};", f"    x2 = t{roots[2]};", "}", ""]
++    with open(out_path, "w") as f:
++        f.write("\n".join(head + body + tail))
++
++
++def shift_indices(poly, shift):
++    """The polynomial with slot k of each letter holding variable (k + shift) % 3."""
++    out = {}
++    for e, k in poly.items():
++        e2 = [0] * 12
++        for i, p in enumerate(e):
++            letter, digit = divmod(i, 3)
++            e2[3 * letter + (digit + shift) % 3] = p
++        out[tuple(e2)] = k
++    return out
++
++
++def check_formulas(q0, rng):
++    """Exact check of the formulas the solver uses against geometry. For consistent data the true
++    squared depths are roots of the quadratics:
++      * z_i^2 of Q0 with the indices shifted by i, for i = 0, 1, 2 (lanes 0-2);
++      * z_3^2 / b0 of Q0 evaluated in the frame where point 0 is on the optical axis and slots
++        0, 1, 2 hold points 3, 1, 2 (lane 3). In the variables of the usual frame the inputs of
++        that evaluation are
++            a' = (a0, c2, c1), c' = (c0, a2, a1), b' = (b0, b1 b0 / d2^2, b2 b0 / d1^2),
++            d' = (d0 b0 / (d1 d2), b0 / d1, b0 / d2).
++    The quadratic of lane 3 is not the paper's Q3: the two have the true root in common and differ
++    in the other root."""
++    def rnd():
++        return Fraction(rng.randint(-30, 30), rng.randint(1, 9))
++
++    def dot(u, v):
++        return sum(p * q for p, q in zip(u, v))
++
++    for _ in range(3):
++        P = [[rnd() for _ in range(3)] for _ in range(4)]
++        x, y, z = rnd() / 10, rnd() / 10, rnd() / 10      # rational rotation (Cayley)
++        n = 1 + x * x + y * y + z * z
++        R = [[(1 + x * x - y * y - z * z) / n, 2 * (x * y - z) / n, 2 * (x * z + y) / n],
++             [2 * (x * y + z) / n, (1 - x * x + y * y - z * z) / n, 2 * (y * z - x) / n],
++             [2 * (x * z - y) / n, 2 * (y * z + x) / n, (1 - x * x - y * y + z * z) / n]]
++        t = [rnd() / 10, rnd() / 10, 40 + rnd()]
++        X = [[dot(R[k], p) + t[k] for k in range(3)] for p in P]
++        q = [[Xi[0] / Xi[2], Xi[1] / Xi[2], Fraction(1)] for Xi in X]   # rays; the depths are Xi[2]
++        G = [[dot(q[i], q[j]) for j in range(4)] for i in range(4)]
++        D = [[dot([u - v for u, v in zip(P[i], P[j])], [u - v for u, v in zip(P[i], P[j])])
++              for j in range(4)] for i in range(4)]
++        a = [D[(i + 1) % 3][(i + 2) % 3] for i in range(3)]
++        c = [D[i][3] for i in range(3)]
++        b = [G[i][i] * G[3][3] / G[i][3] ** 2 for i in range(3)]
++        d = [G[(i + 1) % 3][(i + 2) % 3] * G[3][3] / (G[(i + 1) % 3][3] * G[(i + 2) % 3][3]) for i in range(3)]
++        v = a + c + b + d
++        zz = [X[i][2] ** 2 * G[i][3] ** 2 / G[3][3] for i in range(3)] + [X[3][2] ** 2 * G[3][3]]
++
++        def value(polys, at, root):
++            return eval_poly(polys[0], at) + eval_poly(polys[1], at) * root + eval_poly(polys[2], at) * root ** 2
++
++        for i in range(3):
++            assert value([shift_indices(p, i) for p in q0], v, zz[i]) == 0
++        frame_b = [a[0], c[2], c[1], c[0], a[2], a[1],
++                   b[0], b[1] * b[0] / d[2] ** 2, b[2] * b[0] / d[1] ** 2,
++                   d[0] * b[0] / (d[1] * d[2]), b[0] / d[1], b[0] / d[2]]
++        assert value(q0, frame_b, zz[3] / b[0]) == 0
++
++
++def main():
++    polys = [parse_poly(s) for s in X0]
++    check_formulas(polys, random.Random(2))
++    # node counts with a separate table per coefficient (as in the original)
++    counts = []
++    for p in polys:
++        d = Dag("original"); d.build(p); counts.append(len(d.nodes))
++    dag = Dag()
++    roots = [dag.build(p) for p in polys]
++    # exact check against the polynomials at random rational points
++    rng = random.Random(1)
++    for _ in range(5):
++        x = [Fraction(rng.randint(-50, 50), rng.randint(1, 20)) for _ in range(12)]
++        for r, p in zip(roots, polys):
++            assert dag.eval(r, x) == eval_poly(p, x)
++    print("terms:", [len(p) for p in polys], "separate nodes:", counts,
++          "shared nodes:", len(dag.nodes))
++    emit(dag, roots, sys.argv[1], counts)
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/modules/geometry/perf/perf_pnp.cpp b/modules/geometry/perf/perf_pnp.cpp
+index 302d364..1819198 100644
+--- a/modules/geometry/perf/perf_pnp.cpp
++++ b/modules/geometry/perf/perf_pnp.cpp
+@@ -151,4 +151,85 @@ PERF_TEST_P(PointsNum, DISABLED_SolvePnPRansac, testing::Values(5, 3*9, 7*13))
+     SANITY_CHECK(tvec, 1e-6);
+ }
+ 
++// Four-point solvers on the same 4 correspondences (no regression data: speed only).
++CV_ENUM(pnp4Algo, SOLVEPNP_P3P, SOLVEPNP_AP3P, SOLVEPNP_EPNP, SOLVEPNP_SQPNP, SOLVEPNP_LOP4P)
++typedef perf::TestBaseWithParam<pnp4Algo> PnP4Points;
++
++static void makeScene(int count, double outlierShare, std::vector<Point3f>& points3d,
++                      std::vector<Point2f>& points2d, Matx33d& K)
++{
++    RNG rng(0x4b1d);
++    K = Matx33d(800, 0, 320, 0, 800, 240, 0, 0, 1);
++    points3d.resize(count);
++    for (auto& X : points3d)
++        X = Point3f(rng.uniform(-1.f, 1.f), rng.uniform(-1.f, 1.f), rng.uniform(-1.f, 1.f));
++    const Vec3d rvec(0.3, -0.2, 0.5), tvec(0.1, -0.2, 6.0);
++    projectPoints(points3d, rvec, tvec, K, noArray(), points2d);
++    const int outliers = cvRound(count * outlierShare);
++    for (int i = 0; i < count; i++)
++    {
++        if (i < outliers)
++            points2d[i] = Point2f(rng.uniform(0.f, 640.f), rng.uniform(0.f, 480.f));
++        else
++            points2d[i] += Point2f((float)rng.gaussian(0.3), (float)rng.gaussian(0.3));
++    }
++}
++
++PERF_TEST_P(PnP4Points, solvePnP4Points, pnp4Algo::all())
++{
++    const int algo = GetParam();
++    std::vector<Point3f> points3d;
++    std::vector<Point2f> points2d;
++    Matx33d K;
++    makeScene(4, 0, points3d, points2d, K);
++    Mat rvec, tvec;
++    declare.in(points3d, points2d);
++
++    TEST_CYCLE_N(1000)
++    {
++        cv::solvePnP(points3d, points2d, K, noArray(), rvec, tvec, false, algo);
++    }
++    SANITY_CHECK_NOTHING();
++}
++
++PERF_TEST(PnP4Points, solveLOP4P)
++{
++    std::vector<Point3f> points3d;
++    std::vector<Point2f> points2d;
++    Matx33d K;
++    makeScene(4, 0, points3d, points2d, K);
++    Mat rvec, tvec;
++    declare.in(points3d, points2d);
++
++    TEST_CYCLE_N(1000)
++    {
++        cv::solveLOP4P(points3d, points2d, K, noArray(), rvec, tvec);
++    }
++    SANITY_CHECK_NOTHING();
++}
++
++// RANSAC with 30% outliers: USAC with P3P (USAC_DEFAULT) against USAC with the four-point solver.
++CV_ENUM(pnpRansacAlgo, USAC_DEFAULT, SOLVEPNP_LOP4P)
++typedef tuple<int, pnpRansacAlgo> PointsNum_RansacAlgo_t;
++typedef perf::TestBaseWithParam<PointsNum_RansacAlgo_t> PointsNum_RansacAlgo;
++
++PERF_TEST_P(PointsNum_RansacAlgo, solvePnPRansacOutliers,
++            testing::Combine(testing::Values(100, 1000), pnpRansacAlgo::all()))
++{
++    const int count = get<0>(GetParam()), algo = get<1>(GetParam());
++    std::vector<Point3f> points3d;
++    std::vector<Point2f> points2d;
++    Matx33d K;
++    makeScene(count, 0.3, points3d, points2d, K);
++    Mat rvec, tvec;
++    declare.in(points3d, points2d);
++
++    TEST_CYCLE()
++    {
++        cv::solvePnPRansac(points3d, points2d, K, noArray(), rvec, tvec, false, 1000, 2.f, 0.999,
++                           noArray(), algo);
++    }
++    SANITY_CHECK_NOTHING();
++}
++
+ } // namespace
+diff --git a/modules/geometry/src/p4p.dispatch.cpp b/modules/geometry/src/p4p.dispatch.cpp
+new file mode 100644
+index 0000000..5477055
+--- /dev/null
++++ b/modules/geometry/src/p4p.dispatch.cpp
+@@ -0,0 +1,145 @@
++// This file is part of OpenCV project.
++// It is subject to the license terms in the LICENSE file found in the top-level directory
++// of this distribution and at http://opencv.org/license.html.
++
++#include "precomp.hpp"
++#include "p4p.hpp"
++
++#include "p4p.simd.hpp"
++#include "p4p.simd_declarations.hpp" // defines CV_CPU_DISPATCH_MODES_ALL=AVX2,...,BASELINE based on CMakeLists.txt content
++
++namespace cv {
++namespace p4p {
++
++double solveScales(const Vec3d objectPoints[4], const Vec3d rays[4], double scales[4])
++{
++    CV_CPU_DISPATCH(solveScales, (objectPoints, rays, scales), CV_CPU_DISPATCH_MODES_ALL);
++}
++
++double meanSquaredRayDistance(const Vec3d rays[4])
++{
++    Vec3d u[4];
++    for (int i = 0; i < 4; i++)
++        u[i] = rays[i] * (1.0 / std::sqrt(rays[i].dot(rays[i])));
++    double s2 = 0;
++    for (int i = 0; i < 4; i++)
++        for (int j = i + 1; j < 4; j++)
++            s2 += 2 - 2 * u[i].dot(u[j]);   // |u_i - u_j|^2 for unit vectors
++    return s2 / 6;
++}
++
++void refineScales(const Vec3d objectPoints[4], const Vec3d rays[4], double scales[4], int iterations)
++{
++    for (int iter = 0; iter < iterations; iter++)
++    {
++        // residual of pair (i, j): |s_i q_i - s_j q_j|^2 - |P_i - P_j|^2
++        Matx<double, 6, 4> J = Matx<double, 6, 4>::zeros();
++        Vec<double, 6> r;
++        for (int i = 0, k = 0; i < 4; i++)
++            for (int j = i + 1; j < 4; j++, k++)
++            {
++                const Vec3d e = rays[i] * scales[i] - rays[j] * scales[j];
++                const Vec3d d = objectPoints[i] - objectPoints[j];
++                r[k] = e.dot(e) - d.dot(d);
++                J(k, i) = 2 * e.dot(rays[i]);
++                J(k, j) = -2 * e.dot(rays[j]);
++            }
++        Vec4d step;
++        if (!solve(J.t() * J, J.t() * r, step, DECOMP_CHOLESKY))
++            return;
++        double next[4];
++        for (int i = 0; i < 4; i++)
++        {
++            next[i] = scales[i] - step[i];
++            if (!std::isfinite(next[i]))
++                return;
++        }
++        for (int i = 0; i < 4; i++)
++            scales[i] = next[i];
++    }
++}
++
++void poseFromScales(const Vec3d objectPoints[4], const Vec3d rays[4], const double scales[4],
++                    Matx33d& R, Vec3d& t)
++{
++    Vec3d A[4], B[4], ca(0, 0, 0), cb(0, 0, 0);
++    for (int i = 0; i < 4; i++)
++    {
++        A[i] = objectPoints[i];
++        B[i] = rays[i] * scales[i];
++        ca += A[i] * 0.25;
++        cb += B[i] * 0.25;
++    }
++    Matx33d H = Matx33d::zeros();
++    for (int i = 0; i < 4; i++)
++        H += (A[i] - ca) * (B[i] - cb).t();
++    Matx33d U, Vt;
++    Vec3d w;
++    SVD::compute(H, w, U, Vt);
++    const Matx33d V = Vt.t();
++    const double det = determinant(V * U.t());
++    R = V * Matx33d::diag(Vec3d(1, 1, det < 0 ? -1 : 1)) * U.t();
++    t = cb - R * ca;
++}
++
++} // namespace p4p
++
++double solveLOP4P(InputArray _objectPoints, InputArray _imagePoints,
++                InputArray _cameraMatrix, InputArray _distCoeffs,
++                OutputArray _rvec, OutputArray _tvec, OutputArray _depths)
++{
++    CV_INSTRUMENT_REGION();
++
++    Mat opoints = _objectPoints.getMat(), ipoints = _imagePoints.getMat();
++    const int npoints = std::max(opoints.checkVector(3, CV_32F), opoints.checkVector(3, CV_64F));
++    CV_CheckEQ(npoints, 4, "solveLOP4P needs exactly 4 object points");
++    CV_CheckEQ(std::max(ipoints.checkVector(2, CV_32F), ipoints.checkVector(2, CV_64F)), 4,
++               "solveLOP4P needs exactly 4 image points");
++
++    Mat undistorted, opoints64, ipoints64;
++    undistortPoints(ipoints.reshape(2, npoints), undistorted, _cameraMatrix, _distCoeffs);
++    undistorted.reshape(1, npoints).convertTo(ipoints64, CV_64F);
++    opoints.reshape(1, npoints).convertTo(opoints64, CV_64F);
++
++    Vec3d obj[4], rays[4];
++    for (int i = 0; i < 4; i++)
++    {
++        obj[i] = Vec3d(opoints64.at<double>(i, 0), opoints64.at<double>(i, 1), opoints64.at<double>(i, 2));
++        rays[i] = Vec3d(ipoints64.at<double>(i, 0), ipoints64.at<double>(i, 1), 1.0);
++    }
++
++    double depths[4];
++    const double m = p4p::solveScales(obj, rays, depths);
++
++    if (!std::isfinite(m))
++    {
++        const double err = std::numeric_limits<double>::infinity();
++        if (_depths.needed())
++            Mat(4, 1, CV_64F, depths).copyTo(_depths);
++        if (_rvec.needed())
++            _rvec.release();
++        if (_tvec.needed())
++            _tvec.release();
++        return err;
++    }
++    // the measure in pixels (see the documentation of solveLOP4P)
++    Mat K;
++    _cameraMatrix.getMat().convertTo(K, CV_64F);
++    const double focal = 0.5 * (K.at<double>(0, 0) + K.at<double>(1, 1));
++    const double err = m * p4p::meanSquaredRayDistance(rays) * focal;
++    p4p::refineScales(obj, rays, depths);
++    if (_depths.needed())
++        Mat(4, 1, CV_64F, depths).copyTo(_depths);
++    Matx33d R;
++    Vec3d t;
++    p4p::poseFromScales(obj, rays, depths, R, t);
++    Vec3d rvec;
++    Rodrigues(R, rvec);
++    if (_rvec.needed())
++        Mat(rvec).copyTo(_rvec);
++    if (_tvec.needed())
++        Mat(t).copyTo(_tvec);
++    return err;
++}
++
++} // namespace cv
+diff --git a/modules/geometry/src/p4p.hpp b/modules/geometry/src/p4p.hpp
+new file mode 100644
+index 0000000..a9cbc26
+--- /dev/null
++++ b/modules/geometry/src/p4p.hpp
+@@ -0,0 +1,56 @@
++// This file is part of OpenCV project.
++// It is subject to the license terms in the LICENSE file found in the top-level directory
++// of this distribution and at http://opencv.org/license.html.
++
++#ifndef OPENCV_GEOMETRY_P4P_HPP
++#define OPENCV_GEOMETRY_P4P_HPP
++
++#include "opencv2/core/matx.hpp"
++
++namespace cv {
++namespace p4p {
++
++/* Four-point solver of D. Lehavi and B. Osserman, "A polynomial formula for the perspective four
++ * points problem", IJCV (arXiv:2501.13058).
++ *
++ * rays[i] is any nonzero vector along the viewing ray of point i, pointing in front of the camera:
++ * (x, y, 1) on the normalized canvas, or a unit vector. Finds scales[i] such that the points
++ * scales[i] * rays[i] have the same pairwise distances as objectPoints[i].
++ *
++ * Returns the method's error measure m: the mismatch of the six squared distances, normalized for
++ * scale. m alone is not comparable between samples: for correct correspondences it grows in
++ * proportion to the angular image noise and about as 1/s^2, where s^2 = meanSquaredRayDistance(rays).
++ * m * s^2 * f (f: focal length in pixels) is comparable with a reprojection threshold in pixels; see
++ * misc/p4p/README.md for its distribution.
++ *
++ * Returns +infinity, and NaN scales, when there is no solution: the polynomials give none, two
++ * object points coincide, or all four object points lie on one line.
++ *
++ * Requirement: rays[i] . rays[3] != 0 and rays[i] . rays[0] != 0, true for any field of view
++ * below 180 degrees. Dispatched at run time to the best SIMD build (see p4p.simd.hpp).
++ */
++double solveScales(const Vec3d objectPoints[4], const Vec3d rays[4], double scales[4]);
++
++/* The angular size of a sample: the mean squared distance between the unit vectors along the four
++ * rays, (1/6) * sum over pairs of |u_i - u_j|^2. */
++double meanSquaredRayDistance(const Vec3d rays[4]);
++
++/* A few Gauss-Newton steps on the scales, minimizing the mismatch of the six squared distances.
++ * Removes most of the inaccuracy of the closed form near degenerate configurations (coplanar
++ * points seen at a distance) and under noise. Single 4-point solves, f = 800 px, objects of side 2 at a
++ * distance of 4 to 8, samples with m below 0.1 (misc/p4p/README.md): on exact coplanar data, poses more
++ * than 1e-3 degrees off went from 290 to 18 of 1969 with 3 steps; at 0.5 px noise the mean rotation
++ * error went from 3.9 to 2.5 degrees. More steps help only slightly (exact coplanar: 12 bad at 5 steps,
++ * 7 at 10; under noise about 0.1 degree) and cost about 0.4 us each, so 3 is the default. Leaves the
++ * scales unchanged if a step fails. */
++void refineScales(const Vec3d objectPoints[4], const Vec3d rays[4], double scales[4],
++                  int iterations = 3);
++
++/* Absolute orientation: R and t minimizing sum |R objectPoints[i] + t - scales[i] rays[i]|^2
++ * (Kabsch's method, which gives the same result as Horn's closed form). */
++void poseFromScales(const Vec3d objectPoints[4], const Vec3d rays[4], const double scales[4],
++                    Matx33d& R, Vec3d& t);
++
++}} // namespace cv::p4p
++
++#endif // OPENCV_GEOMETRY_P4P_HPP
+diff --git a/modules/geometry/src/p4p.simd.hpp b/modules/geometry/src/p4p.simd.hpp
+new file mode 100644
+index 0000000..3e53b75
+--- /dev/null
++++ b/modules/geometry/src/p4p.simd.hpp
+@@ -0,0 +1,267 @@
++// This file is part of OpenCV project.
++// It is subject to the license terms in the LICENSE file found in the top-level directory
++// of this distribution and at http://opencv.org/license.html.
++
++// Four-point solver of Lehavi and Osserman (IJCV, arXiv:2501.13058); see p4p.hpp.
++//
++// Outline for one sample:
++//  1. Coordinates that do not depend on the pose: the squared distances between the 3D points
++//     and the dot products between the rays (section 4 of the paper).
++//  2. Four lanes of input for one formula, Q0 of the paper (Appendix B):
++//       lanes 0, 1, 2: point 3 on the optical axis, points 0, 1, 2 relabeled cyclically, so that
++//                      lane i yields z_i^2 (this is how the paper defines Q1 and Q2);
++//       lane 3:        point 0 on the optical axis and point 3 in the slot of point 0. The root
++//                      is the squared depth of point 3 along the ray of point 0; multiplying it
++//                      by b0 gives z_3^2 in the frame of lanes 0-2.
++//     So the paper's separate formula Q3 is not needed.
++//  3. One evaluation of the coefficients of Q0 (generated straight-line code, 303 nodes) on all
++//     four lanes, then both roots of the four quadratics, still in the lanes.
++//  4. Choice among the 16 root combinations by the error in the six distance equations (3) of
++//     the paper, and conversion to scales along the input rays (Proposition 4.3).
++
++#include "precomp.hpp"
++#include "opencv2/core/hal/intrin.hpp"
++
++#include <algorithm>
++#include <cmath>
++#include <limits>
++
++namespace cv {
++namespace p4p {
++CV_CPU_OPTIMIZATION_NAMESPACE_BEGIN
++
++double solveScales(const Vec3d objectPoints[4], const Vec3d rays[4], double scales[4]);
++
++#ifndef CV_CPU_OPTIMIZATION_DECLARATIONS_ONLY
++
++namespace {
++
++// Four double-precision lanes: one 256-bit register in AVX2 builds, two 128-bit registers in
++// SSE2 / NEON (AArch64) builds, plain C++ otherwise.
++#if CV_SIMD256_64F
++
++struct Lanes { v_float64x4 v; };
++static inline Lanes p4p_add(const Lanes& a, const Lanes& b) { return { v_add(a.v, b.v) }; }
++static inline Lanes p4p_sub(const Lanes& a, const Lanes& b) { return { v_sub(a.v, b.v) }; }
++static inline Lanes p4p_mul(const Lanes& a, const Lanes& b) { return { v_mul(a.v, b.v) }; }
++static inline Lanes p4p_div(const Lanes& a, const Lanes& b) { return { v_div(a.v, b.v) }; }
++static inline Lanes p4p_neg(const Lanes& a) { return { v_sub(v256_setzero_f64(), a.v) }; }
++static inline Lanes p4p_mad(const Lanes& a, const Lanes& b, const Lanes& c) { return { v_fma(a.v, b.v, c.v) }; }
++static inline Lanes p4p_sqrt(const Lanes& a) { return { v_sqrt(a.v) }; }
++// x < 0 ? 0 : x, keeping NaN as NaN (unlike max(x, 0)), so that failures are not hidden
++static inline Lanes p4p_clamp_negative(const Lanes& a)
++{
++    const v_float64x4 z = v256_setzero_f64();
++    return { v_select(v_lt(a.v, z), z, a.v) };
++}
++static inline Lanes p4p_load(const double* p) { return { v256_load(p) }; }
++static inline void p4p_store(double* p, const Lanes& a) { v_store(p, a.v); }
++static inline Lanes p4p_splat(double k) { return { v256_setall_f64(k) }; }
++
++#elif CV_SIMD128_64F
++
++struct Lanes { v_float64x2 lo, hi; };
++static inline Lanes p4p_add(const Lanes& a, const Lanes& b) { return { v_add(a.lo, b.lo), v_add(a.hi, b.hi) }; }
++static inline Lanes p4p_sub(const Lanes& a, const Lanes& b) { return { v_sub(a.lo, b.lo), v_sub(a.hi, b.hi) }; }
++static inline Lanes p4p_mul(const Lanes& a, const Lanes& b) { return { v_mul(a.lo, b.lo), v_mul(a.hi, b.hi) }; }
++static inline Lanes p4p_div(const Lanes& a, const Lanes& b) { return { v_div(a.lo, b.lo), v_div(a.hi, b.hi) }; }
++static inline Lanes p4p_neg(const Lanes& a)
++{
++    const v_float64x2 z = v_setzero_f64();
++    return { v_sub(z, a.lo), v_sub(z, a.hi) };
++}
++static inline Lanes p4p_mad(const Lanes& a, const Lanes& b, const Lanes& c)
++{
++    return { v_fma(a.lo, b.lo, c.lo), v_fma(a.hi, b.hi, c.hi) };
++}
++static inline Lanes p4p_sqrt(const Lanes& a) { return { v_sqrt(a.lo), v_sqrt(a.hi) }; }
++static inline Lanes p4p_clamp_negative(const Lanes& a)
++{
++    const v_float64x2 z = v_setzero_f64();
++    return { v_select(v_lt(a.lo, z), z, a.lo), v_select(v_lt(a.hi, z), z, a.hi) };
++}
++static inline Lanes p4p_load(const double* p) { return { v_load(p), v_load(p + 2) }; }
++static inline void p4p_store(double* p, const Lanes& a) { v_store(p, a.lo); v_store(p + 2, a.hi); }
++static inline Lanes p4p_splat(double k) { const v_float64x2 s = v_setall_f64(k); return { s, s }; }
++
++#else
++
++struct Lanes { double v[4]; };
++#define CV_P4P_LANEWISE(expr) Lanes r; for (int i = 0; i < 4; i++) r.v[i] = (expr); return r
++static inline Lanes p4p_add(const Lanes& a, const Lanes& b) { CV_P4P_LANEWISE(a.v[i] + b.v[i]); }
++static inline Lanes p4p_sub(const Lanes& a, const Lanes& b) { CV_P4P_LANEWISE(a.v[i] - b.v[i]); }
++static inline Lanes p4p_mul(const Lanes& a, const Lanes& b) { CV_P4P_LANEWISE(a.v[i] * b.v[i]); }
++static inline Lanes p4p_div(const Lanes& a, const Lanes& b) { CV_P4P_LANEWISE(a.v[i] / b.v[i]); }
++static inline Lanes p4p_neg(const Lanes& a) { CV_P4P_LANEWISE(-a.v[i]); }
++static inline Lanes p4p_mad(const Lanes& a, const Lanes& b, const Lanes& c) { CV_P4P_LANEWISE(a.v[i] * b.v[i] + c.v[i]); }
++static inline Lanes p4p_sqrt(const Lanes& a) { CV_P4P_LANEWISE(std::sqrt(a.v[i])); }
++static inline Lanes p4p_clamp_negative(const Lanes& a) { CV_P4P_LANEWISE(a.v[i] < 0 ? 0.0 : a.v[i]); }
++static inline Lanes p4p_load(const double* p) { CV_P4P_LANEWISE(p[i]); }
++static inline void p4p_store(double* p, const Lanes& a) { for (int i = 0; i < 4; i++) p[i] = a.v[i]; }
++#undef CV_P4P_LANEWISE
++static inline Lanes p4p_splat(double k) { return { { k, k, k, k } }; }
++
++#endif
++
++// p4pEvalQ0Coeffs(in, x0, x1, x2): coefficients of Q0, generated
++#include "p4p_q0_coeffs.inl"
++
++} // namespace
++
++double solveScales(const Vec3d P[4], const Vec3d q[4], double scales[4])
++{
++    // 1. Dot products of the rays and squared distances of the 3D points.
++    double G[4][4], D[4][4];
++    for (int i = 0; i < 4; i++)
++    {
++        D[i][i] = 0;
++        for (int j = i; j < 4; j++)
++            G[i][j] = G[j][i] = q[i].dot(q[j]);
++        for (int j = i + 1; j < 4; j++)
++        {
++            const Vec3d e = P[i] - P[j];
++            D[i][j] = D[j][i] = e.dot(e);
++        }
++    }
++    // Degenerate object points have no solution: two points that coincide (three points allow up to
++    // four poses), or all four on one line (the rotation about the line is not determined). The
++    // tolerance, 1e-6 of the size of the object, is above the rounding of single precision input.
++    {
++        const double tol2 = 1e-12;
++        double maxD = 0, minD = std::numeric_limits<double>::infinity();
++        for (int i = 0; i < 4; i++)
++            for (int j = i + 1; j < 4; j++)
++            {
++                maxD = std::max(maxD, D[i][j]);
++                minD = std::min(minD, D[i][j]);
++            }
++        bool degenerate = !(minD > tol2 * maxD);   // also true for NaN
++        if (!degenerate)
++        {
++            const Vec3d e = P[1] - P[0], c2 = e.cross(P[2] - P[0]), c3 = e.cross(P[3] - P[0]);
++            degenerate = c2.dot(c2) <= tol2 * D[0][1] * D[0][2] && c3.dot(c3) <= tol2 * D[0][1] * D[0][3];
++        }
++        if (degenerate)
++        {
++            for (int i = 0; i < 4; i++)
++                scales[i] = std::numeric_limits<double>::quiet_NaN();
++            return std::numeric_limits<double>::infinity();
++        }
++    }
++
++    // Overall scale, for conditioning: the squared edges among points 0, 1, 2 sum to 1.
++    const double scale = D[0][1] + D[0][2] + D[1][2];
++    const double invScale = 1.0 / scale;
++
++    // 2a. Frame A: point 3 on the optical axis (section 3 of the paper), cyclic indices.
++    double a[3], b[3], c[3], d[3], r3[3];
++    for (int i = 0; i < 3; i++)
++        r3[i] = 1.0 / G[i][3];
++    for (int i = 0; i < 3; i++)
++    {
++        const int j = (i + 1) % 3, k = (i + 2) % 3;
++        a[i] = D[j][k] * invScale;
++        c[i] = D[i][3] * invScale;
++        b[i] = G[i][i] * G[3][3] * r3[i] * r3[i];
++        d[i] = G[j][k] * G[3][3] * r3[j] * r3[k];
++    }
++
++    // 2b. Frame B: point 0 on the optical axis; slots 0, 1, 2 hold points 3, 1, 2.
++    double a3[3], b3[3], c3[3], d3[3], r0[4];
++    for (int i = 1; i < 4; i++)
++        r0[i] = 1.0 / G[i][0];
++    {
++        const int s[3] = { 3, 1, 2 };
++        for (int k = 0; k < 3; k++)
++        {
++            const int u = s[k], v = s[(k + 1) % 3], w = s[(k + 2) % 3];
++            a3[k] = D[v][w] * invScale;
++            c3[k] = D[u][0] * invScale;
++            b3[k] = G[u][u] * G[0][0] * r0[u] * r0[u];
++            d3[k] = G[v][w] * G[0][0] * r0[v] * r0[w];
++        }
++    }
++
++    // Lane-major input: in[variable][lane], with variables a0..2 c0..2 b0..2 d0..2.
++    CV_DECL_ALIGNED(32) double in[12][4];
++    for (int lane = 0; lane < 3; lane++)
++        for (int k = 0; k < 3; k++)
++        {
++            const int o = (lane + k) % 3;
++            in[k][lane] = a[o]; in[3 + k][lane] = c[o]; in[6 + k][lane] = b[o]; in[9 + k][lane] = d[o];
++        }
++    for (int k = 0; k < 3; k++)
++    {
++        in[k][3] = a3[k]; in[3 + k][3] = c3[k]; in[6 + k][3] = b3[k]; in[9 + k][3] = d3[k];
++    }
++
++    // 3. Coefficients and roots of the four quadratics, in all four lanes at once.
++    Lanes x[12];
++    for (int v = 0; v < 12; v++)
++        x[v] = p4p_load(in[v]);
++    Lanes q0, q1, q2;
++    p4pEvalQ0Coeffs(x, q0, q1, q2);
++
++    CV_DECL_ALIGNED(32) const double laneFactor[4] = { 1.0, 1.0, 1.0, b[0] };  // lane 3: to frame A
++    CV_DECL_ALIGNED(32) const double laneSign[4] = { G[0][3] > 0 ? 1.0 : -1.0, G[1][3] > 0 ? 1.0 : -1.0,
++                                                     G[2][3] > 0 ? 1.0 : -1.0, 1.0 };
++    const Lanes inv2 = p4p_div(p4p_splat(1.0), q2);
++    const Lanes halfLinear = p4p_mul(p4p_mul(q1, inv2), p4p_splat(0.5));
++    const Lanes delta = p4p_sqrt(p4p_clamp_negative(
++        p4p_sub(p4p_mul(halfLinear, halfLinear), p4p_mul(q0, inv2))));
++    const Lanes factor = p4p_load(laneFactor), sign = p4p_load(laneSign);
++    const Lanes zz0 = p4p_mul(p4p_clamp_negative(p4p_sub(delta, halfLinear)), factor);
++    const Lanes zz1 = p4p_mul(p4p_clamp_negative(p4p_neg(p4p_add(halfLinear, delta))), factor);
++    CV_DECL_ALIGNED(32) double zz[2][4], z[2][4];   // [root][point]: z_i^2 and signed z_i, frame A
++    p4p_store(zz[0], zz0);
++    p4p_store(zz[1], zz1);
++    p4p_store(z[0], p4p_mul(p4p_sqrt(zz0), sign));
++    p4p_store(z[1], p4p_mul(p4p_sqrt(zz1), sign));
++
++    // 4. Error of each of the six equations (3) for each pair of root choices it involves:
++    //      a_i = b_j z_j^2 + b_k z_k^2 - 2 d_i z_j z_k,   c_i = z_3^2 + b_i z_i^2 - 2 z_i z_3.
++    double eA[3][2][2], eC[3][2][2];
++    for (int i = 0; i < 3; i++)
++    {
++        const int j = (i + 1) % 3, k = (i + 2) % 3;
++        for (int s = 0; s < 2; s++)
++            for (int t = 0; t < 2; t++)
++            {
++                eA[i][s][t] = std::abs((b[j] * zz[s][j] + b[k] * zz[t][k] - a[i]) -
++                                       2.0 * d[i] * z[s][j] * z[t][k]);
++                eC[i][s][t] = std::abs((zz[t][3] + b[i] * zz[s][i] - c[i]) -
++                                       2.0 * z[s][i] * z[t][3]);
++            }
++    }
++    double best = std::numeric_limits<double>::infinity();
++    int bestChoice = -1;
++    for (int choice = 0; choice < 16; choice++)   // bit i: which root for point i
++    {
++        const int s0 = choice & 1, s1 = (choice >> 1) & 1, s2 = (choice >> 2) & 1, s3 = choice >> 3;
++        const double err = eA[0][s1][s2] + eC[0][s0][s3] + eA[1][s2][s0] + eC[1][s1][s3] +
++                           eA[2][s0][s1] + eC[2][s2][s3];
++        if (err < best)   // false for NaN
++        {
++            best = err;
++            bestChoice = choice;
++        }
++    }
++    if (bestChoice < 0)
++    {
++        for (int i = 0; i < 4; i++)
++            scales[i] = std::numeric_limits<double>::quiet_NaN();
++        return std::numeric_limits<double>::infinity();
++    }
++
++    // Scales along the input rays (Proposition 4.3), undoing the normalization of distances.
++    const double norm3 = std::sqrt(G[3][3]), sqrtScale = std::sqrt(scale);
++    for (int i = 0; i < 3; i++)
++        scales[i] = z[(bestChoice >> i) & 1][i] * sqrtScale * norm3 * r3[i];
++    scales[3] = z[bestChoice >> 3][3] * sqrtScale / norm3;
++    return best / (1.0 + c[0] + c[1] + c[2]);
++}
++
++#endif // CV_CPU_OPTIMIZATION_DECLARATIONS_ONLY
++
++CV_CPU_OPTIMIZATION_NAMESPACE_END
++}} // namespace cv::p4p
+diff --git a/modules/geometry/src/p4p_q0_coeffs.inl b/modules/geometry/src/p4p_q0_coeffs.inl
+new file mode 100644
+index 0000000..827620f
+--- /dev/null
++++ b/modules/geometry/src/p4p_q0_coeffs.inl
+@@ -0,0 +1,327 @@
++// This file is part of OpenCV project.
++// It is subject to the license terms in the LICENSE file found in the top-level directory
++// of this distribution and at http://opencv.org/license.html.
++
++// Generated by modules/geometry/misc/p4p/gen_p4p_q0.py -- do not edit.
++// Coefficients X00, X01, X02 of Q0 (Lehavi-Osserman, arXiv:2501.13058,
++// Appendix B) as one straight-line program with shared subexpressions.
++// 303 nodes in total. One graph per coefficient, built by the paper's rule with
++// sorted keys, needs 99 + 138 + 120; the paper's Remark 6.1 reports 113 + 150 + 122.
++// in[] = a0 a1 a2 c0 c1 c2 b0 b1 b2 d0 d1 d2. Lanes and the p4p_* functions: see p4p.simd.hpp.
++static inline void p4pEvalQ0Coeffs(const Lanes* in, Lanes& x0, Lanes& x1, Lanes& x2)
++{
++    const Lanes Km16 = p4p_splat(-16.0);
++    const Lanes Km8 = p4p_splat(-8.0);
++    const Lanes Km4 = p4p_splat(-4.0);
++    const Lanes Km2 = p4p_splat(-2.0);
++    const Lanes K2 = p4p_splat(2.0);
++    const Lanes K4 = p4p_splat(4.0);
++    const Lanes K8 = p4p_splat(8.0);
++    const Lanes K16 = p4p_splat(16.0);
++    const Lanes t0 = in[3];  // c0
++    const Lanes t1 = p4p_sub(t0, in[4]);  // c1
++    const Lanes t2 = p4p_sub(t1, in[1]);  // a1
++    const Lanes t3 = p4p_add(in[0], t2);  // a0
++    const Lanes t4 = p4p_mul(in[2], t3);  // a2
++    const Lanes t5 = p4p_neg(in[0]);  // a0
++    const Lanes t6 = p4p_mul(in[1], K2);  // a1
++    const Lanes t7 = p4p_neg(in[1]);  // a1
++    const Lanes t8 = in[4];  // c1
++    const Lanes t9 = p4p_mul(in[3], Km2);  // c0
++    const Lanes t10 = p4p_mul(in[3], t0);  // c0
++    const Lanes t11 = p4p_mad(in[4], t9, t10);  // c1
++    const Lanes t12 = p4p_mad(in[4], t8, t11);  // c1
++    const Lanes t13 = p4p_mad(in[1], t7, t12);  // a1
++    const Lanes t14 = p4p_mad(in[0], t6, t13);  // a0
++    const Lanes t15 = p4p_mad(in[0], t5, t14);  // a0
++    const Lanes t16 = p4p_neg(in[3]);  // c0
++    const Lanes t17 = p4p_add(in[4], t16);  // c1
++    const Lanes t18 = p4p_mul(in[0], t17);  // a0
++    const Lanes t19 = p4p_mul(in[3], K2);  // c0
++    const Lanes t20 = p4p_mad(in[4], Km2, t19);  // c1
++    const Lanes t21 = p4p_neg(in[4]);  // c1
++    const Lanes t22 = p4p_mul(in[3], t16);  // c0
++    const Lanes t23 = p4p_mad(in[4], t19, t22);  // c1
++    const Lanes t24 = p4p_mad(in[4], t21, t23);  // c1
++    const Lanes t25 = p4p_mad(in[1], t20, t24);  // a1
++    const Lanes t26 = p4p_mul(in[1], t17);  // a1
++    const Lanes t27 = p4p_mul(in[1], t12);  // a1
++    const Lanes t28 = p4p_mad(in[1], t26, t27);  // a1
++    const Lanes t29 = p4p_mad(in[0], t25, t28);  // a0
++    const Lanes t30 = p4p_mad(in[0], t18, t29);  // a0
++    const Lanes t31 = p4p_mad(in[2], t15, t30);  // a2
++    const Lanes t32 = p4p_mad(in[2], t4, t31);  // a2
++    const Lanes t33 = p4p_mul(in[2], K2);  // a2
++    const Lanes t34 = p4p_mad(in[1], K2, t33);  // a1
++    const Lanes t35 = p4p_mul(in[2], Km2);  // a2
++    const Lanes t36 = p4p_neg(in[2]);  // a2
++    const Lanes t37 = p4p_mul(in[2], t36);  // a2
++    const Lanes t38 = p4p_mad(in[1], t35, t37);  // a1
++    const Lanes t39 = p4p_mad(in[1], t7, t38);  // a1
++    const Lanes t40 = p4p_mad(in[0], t34, t39);  // a0
++    const Lanes t41 = p4p_mad(in[0], t5, t40);  // a0
++    const Lanes t42 = in[2];  // a2
++    const Lanes t43 = p4p_mul(in[0], t42);  // a0
++    const Lanes t44 = p4p_mul(in[2], t35);  // a2
++    const Lanes t45 = p4p_mad(in[1], t35, t44);  // a1
++    const Lanes t46 = p4p_mul(in[1], t42);  // a1
++    const Lanes t47 = p4p_mul(in[2], t33);  // a2
++    const Lanes t48 = p4p_mul(in[2], t42);  // a2
++    const Lanes t49 = p4p_mul(in[2], t48);  // a2
++    const Lanes t50 = p4p_mad(in[1], t47, t49);  // a1
++    const Lanes t51 = p4p_mad(in[1], t46, t50);  // a1
++    const Lanes t52 = p4p_mad(in[0], t45, t51);  // a0
++    const Lanes t53 = p4p_mad(in[0], t43, t52);  // a0
++    const Lanes t54 = p4p_mad(in[3], t41, t53);  // c0
++    const Lanes t55 = p4p_mad(in[4], t41, t54);  // c1
++    const Lanes t56 = p4p_mad(in[11], t32, t55);  // d2
++    const Lanes t57 = p4p_mad(in[2], t20, t12);  // a2
++    const Lanes t58 = p4p_mad(in[2], t42, t57);  // a2
++    const Lanes t59 = p4p_mad(in[4], K2, t9);  // c1
++    const Lanes t60 = p4p_mul(in[2], t59);  // a2
++    const Lanes t61 = p4p_mul(in[2], t24);  // a2
++    const Lanes t62 = p4p_mad(in[2], t60, t61);  // a2
++    const Lanes t63 = p4p_mad(in[2], t37, t62);  // a2
++    const Lanes t64 = p4p_mad(in[1], t58, t63);  // a1
++    const Lanes t65 = p4p_mad(in[0], t58, t64);  // a0
++    const Lanes t66 = p4p_mul(in[9], t65);  // d0
++    const Lanes t67 = p4p_mul(in[10], t66);  // d1
++    const Lanes t68 = p4p_mad(in[8], t56, t67);  // b2
++    const Lanes t69 = p4p_mul(in[4], Km2);  // c1
++    const Lanes t70 = p4p_mul(in[3], K4);  // c0
++    const Lanes t71 = p4p_mul(in[3], t9);  // c0
++    const Lanes t72 = p4p_mad(in[4], t70, t71);  // c1
++    const Lanes t73 = p4p_mad(in[4], t69, t72);  // c1
++    const Lanes t74 = p4p_mad(in[2], t33, t73);  // a2
++    const Lanes t75 = p4p_mul(in[9], t74);  // d0
++    const Lanes t76 = p4p_mul(in[1], t75);  // a1
++    const Lanes t77 = p4p_mul(in[0], K2);  // a0
++    const Lanes t78 = p4p_mul(in[1], Km4);  // a1
++    const Lanes t79 = p4p_mad(in[1], t6, t44);  // a1
++    const Lanes t80 = p4p_mad(in[0], t78, t79);  // a0
++    const Lanes t81 = p4p_mad(in[0], t77, t80);  // a0
++    const Lanes t82 = p4p_mul(in[3], t81);  // c0
++    const Lanes t83 = p4p_mul(in[8], t82);  // b2
++    const Lanes t84 = p4p_mad(in[9], t76, t83);  // d0
++    const Lanes t85 = p4p_mul(in[2], Km4);  // a2
++    const Lanes t86 = p4p_mad(in[4], K4, t70);  // c1
++    const Lanes t87 = p4p_mul(in[2], t86);  // a2
++    const Lanes t88 = p4p_mad(in[2], t85, t87);  // a2
++    const Lanes t89 = p4p_mul(in[9], t88);  // d0
++    const Lanes t90 = p4p_mul(in[3], Km4);  // c0
++    const Lanes t91 = p4p_mul(in[2], t90);  // a2
++    const Lanes t92 = p4p_mul(in[9], t91);  // d0
++    const Lanes t93 = p4p_mul(in[10], t92);  // d1
++    const Lanes t94 = p4p_mad(in[9], t89, t93);  // d0
++    const Lanes t95 = p4p_mul(in[2], K4);  // a2
++    const Lanes t96 = p4p_mul(in[2], t95);  // a2
++    const Lanes t97 = p4p_mad(in[0], t85, t96);  // a0
++    const Lanes t98 = p4p_mul(in[3], t97);  // c0
++    const Lanes t99 = p4p_mul(in[9], t98);  // d0
++    const Lanes t100 = p4p_mul(in[10], t99);  // d1
++    const Lanes t101 = p4p_mad(in[1], t94, t100);  // a1
++    const Lanes t102 = p4p_mad(in[11], t84, t101);  // d2
++    const Lanes t103 = p4p_mad(in[7], t68, t102);  // b1
++    const Lanes t104 = p4p_mad(in[4], K4, t90);  // c1
++    const Lanes t105 = p4p_mad(in[1], K4, t104);  // a1
++    const Lanes t106 = p4p_mad(in[0], Km4, t105);  // a0
++    const Lanes t107 = p4p_mad(in[1], t6, t73);  // a1
++    const Lanes t108 = p4p_mad(in[0], t78, t107);  // a0
++    const Lanes t109 = p4p_mad(in[0], t77, t108);  // a0
++    const Lanes t110 = p4p_mad(in[2], t106, t109);  // a2
++    const Lanes t111 = p4p_mad(in[4], Km4, t90);  // c1
++    const Lanes t112 = p4p_mad(in[2], K4, t111);  // a2
++    const Lanes t113 = p4p_mad(in[2], Km4, t86);  // a2
++    const Lanes t114 = p4p_mad(in[1], t113, t88);  // a1
++    const Lanes t115 = p4p_mad(in[0], t112, t114);  // a0
++    const Lanes t116 = p4p_mad(in[11], t110, t115);  // d2
++    const Lanes t117 = p4p_mad(in[2], Km4, t104);  // a2
++    const Lanes t118 = p4p_mad(in[4], Km4, t70);  // c1
++    const Lanes t119 = p4p_mul(in[2], t118);  // a2
++    const Lanes t120 = p4p_mad(in[2], t95, t119);  // a2
++    const Lanes t121 = p4p_mad(in[1], t117, t120);  // a1
++    const Lanes t122 = p4p_mad(in[0], t117, t121);  // a0
++    const Lanes t123 = p4p_mul(in[9], t122);  // d0
++    const Lanes t124 = p4p_mul(in[10], t123);  // d1
++    const Lanes t125 = p4p_mad(in[8], t116, t124);  // b2
++    const Lanes t126 = p4p_mad(in[2], Km4, t118);  // a2
++    const Lanes t127 = p4p_mul(in[4], K2);  // c1
++    const Lanes t128 = p4p_mul(in[3], t19);  // c0
++    const Lanes t129 = p4p_mad(in[4], t90, t128);  // c1
++    const Lanes t130 = p4p_mad(in[4], t127, t129);  // c1
++    const Lanes t131 = p4p_mad(in[2], t35, t130);  // a2
++    const Lanes t132 = p4p_mad(in[1], t126, t131);  // a1
++    const Lanes t133 = p4p_mul(in[9], t132);  // d0
++    const Lanes t134 = p4p_mad(in[1], Km4, t95);  // a1
++    const Lanes t135 = p4p_mad(in[0], K4, t134);  // a0
++    const Lanes t136 = p4p_mul(in[0], Km2);  // a0
++    const Lanes t137 = p4p_mul(in[1], K4);  // a1
++    const Lanes t138 = p4p_mul(in[1], Km2);  // a1
++    const Lanes t139 = p4p_mad(in[1], t138, t47);  // a1
++    const Lanes t140 = p4p_mad(in[0], t137, t139);  // a0
++    const Lanes t141 = p4p_mad(in[0], t136, t140);  // a0
++    const Lanes t142 = p4p_mad(in[3], t135, t141);  // c0
++    const Lanes t143 = p4p_mul(in[8], t142);  // b2
++    const Lanes t144 = p4p_mad(in[9], t133, t143);  // d0
++    const Lanes t145 = p4p_mad(in[1], K4, t85);  // a1
++    const Lanes t146 = p4p_mad(in[0], K4, t145);  // a0
++    const Lanes t147 = p4p_mul(in[2], t85);  // a2
++    const Lanes t148 = p4p_mad(in[1], t95, t147);  // a1
++    const Lanes t149 = p4p_mad(in[0], t95, t148);  // a0
++    const Lanes t150 = p4p_mad(in[3], t146, t149);  // c0
++    const Lanes t151 = p4p_mul(in[9], t150);  // d0
++    const Lanes t152 = p4p_mul(in[2], t111);  // a2
++    const Lanes t153 = p4p_mad(in[2], t95, t152);  // a2
++    const Lanes t154 = p4p_mad(in[1], t112, t153);  // a1
++    const Lanes t155 = p4p_mul(in[9], t154);  // d0
++    const Lanes t156 = p4p_mul(in[9], t155);  // d0
++    const Lanes t157 = p4p_mad(in[10], t151, t156);  // d1
++    const Lanes t158 = p4p_mad(in[11], t144, t157);  // d2
++    const Lanes t159 = p4p_mad(in[7], t125, t158);  // b1
++    const Lanes t160 = p4p_mad(in[2], K4, t118);  // a2
++    const Lanes t161 = p4p_mad(in[0], t160, t131);  // a0
++    const Lanes t162 = p4p_mul(in[10], t161);  // d1
++    const Lanes t163 = p4p_mad(in[1], Km4, t85);  // a1
++    const Lanes t164 = p4p_mad(in[0], K4, t163);  // a0
++    const Lanes t165 = p4p_mad(in[4], t164, t141);  // c1
++    const Lanes t166 = p4p_mul(in[8], t165);  // b2
++    const Lanes t167 = p4p_mad(in[10], t162, t166);  // d1
++    const Lanes t168 = p4p_mad(in[0], t113, t153);  // a0
++    const Lanes t169 = p4p_mul(in[10], t168);  // d1
++    const Lanes t170 = p4p_mad(in[0], Km4, t134);  // a0
++    const Lanes t171 = p4p_mad(in[4], t170, t149);  // c1
++    const Lanes t172 = p4p_mul(in[9], t171);  // d0
++    const Lanes t173 = p4p_mul(in[10], t172);  // d1
++    const Lanes t174 = p4p_mad(in[10], t169, t173);  // d1
++    const Lanes t175 = p4p_mad(in[11], t167, t174);  // d2
++    const Lanes t176 = p4p_mad(in[1], t138, t130);  // a1
++    const Lanes t177 = p4p_mad(in[0], t137, t176);  // a0
++    const Lanes t178 = p4p_mad(in[0], t136, t177);  // a0
++    const Lanes t179 = p4p_mul(in[11], t178);  // d2
++    const Lanes t180 = p4p_mul(in[11], t179);  // d2
++    const Lanes t181 = p4p_mul(in[0], K4);  // a0
++    const Lanes t182 = p4p_mul(in[1], Km8);  // a1
++    const Lanes t183 = p4p_mul(in[1], t137);  // a1
++    const Lanes t184 = p4p_mad(in[0], t182, t183);  // a0
++    const Lanes t185 = p4p_mad(in[0], t181, t184);  // a0
++    const Lanes t186 = p4p_mad(in[2], t111, t185);  // a2
++    const Lanes t187 = p4p_mul(in[11], t186);  // d2
++    const Lanes t188 = p4p_mul(in[11], t187);  // d2
++    const Lanes t189 = p4p_mad(in[11], t180, t188);  // d2
++    const Lanes t190 = p4p_mul(in[11], K4);  // d2
++    const Lanes t191 = p4p_mul(in[11], Km8);  // d2
++    const Lanes t192 = p4p_mad(in[11], t190, t191);  // d2
++    const Lanes t193 = p4p_mul(in[3], K8);  // c0
++    const Lanes t194 = p4p_mad(in[4], K8, t193);  // c1
++    const Lanes t195 = p4p_mul(in[11], t194);  // d2
++    const Lanes t196 = p4p_mad(in[1], t192, t195);  // a1
++    const Lanes t197 = p4p_mad(in[0], t192, t196);  // a0
++    const Lanes t198 = p4p_mul(in[9], t197);  // d0
++    const Lanes t199 = p4p_mul(in[10], t198);  // d1
++    const Lanes t200 = p4p_mul(in[4], Km4);  // c1
++    const Lanes t201 = p4p_mul(in[3], t90);  // c0
++    const Lanes t202 = p4p_mad(in[4], t193, t201);  // c1
++    const Lanes t203 = p4p_mad(in[4], t200, t202);  // c1
++    const Lanes t204 = p4p_mul(in[9], t203);  // d0
++    const Lanes t205 = p4p_mul(in[11], t204);  // d2
++    const Lanes t206 = p4p_mul(in[10], t205);  // d1
++    const Lanes t207 = p4p_mul(in[3], Km8);  // c0
++    const Lanes t208 = p4p_mul(in[0], t207);  // a0
++    const Lanes t209 = p4p_mul(in[10], t208);  // d1
++    const Lanes t210 = p4p_mul(in[4], K8);  // c1
++    const Lanes t211 = p4p_mul(in[9], t210);  // d0
++    const Lanes t212 = p4p_mul(in[9], t211);  // d0
++    const Lanes t213 = p4p_mul(in[1], t212);  // a1
++    const Lanes t214 = p4p_mad(in[10], t209, t213);  // d1
++    const Lanes t215 = p4p_mul(in[11], t214);  // d2
++    const Lanes t216 = p4p_mad(in[11], t206, t215);  // d2
++    const Lanes t217 = p4p_mad(in[2], t199, t216);  // a2
++    const Lanes t218 = p4p_mad(in[8], t189, t217);  // b2
++    const Lanes t219 = p4p_mad(in[7], t175, t218);  // b1
++    const Lanes t220 = p4p_mad(in[6], t159, t219);  // b0
++    const Lanes t221 = p4p_mad(in[1], Km4, t118);  // a1
++    const Lanes t222 = p4p_mad(in[0], K4, t221);  // a0
++    const Lanes t223 = p4p_mul(in[6], t222);  // b0
++    const Lanes t224 = p4p_mad(in[2], Km4, t210);  // a2
++    const Lanes t225 = p4p_mad(in[1], K4, t224);  // a1
++    const Lanes t226 = p4p_mad(in[0], Km4, t225);  // a0
++    const Lanes t227 = p4p_mul(in[6], t226);  // b0
++    const Lanes t228 = p4p_mad(in[6], t223, t227);  // b0
++    const Lanes t229 = p4p_mad(in[2], K4, t104);  // a2
++    const Lanes t230 = p4p_mad(in[0], Km8, t229);  // a0
++    const Lanes t231 = p4p_mul(in[4], Km8);  // c1
++    const Lanes t232 = p4p_mad(in[0], K8, t231);  // a0
++    const Lanes t233 = p4p_mad(in[6], t230, t232);  // b0
++    const Lanes t234 = p4p_mul(in[10], t233);  // d1
++    const Lanes t235 = p4p_mul(in[10], t234);  // d1
++    const Lanes t236 = p4p_mad(in[8], t228, t235);  // b2
++    const Lanes t237 = p4p_mul(in[9], t146);  // d0
++    const Lanes t238 = p4p_mul(in[8], t112);  // b2
++    const Lanes t239 = p4p_mad(in[10], t237, t238);  // d1
++    const Lanes t240 = p4p_mul(in[6], t239);  // b0
++    const Lanes t241 = p4p_mul(in[10], t113);  // d1
++    const Lanes t242 = p4p_mul(in[9], t170);  // d0
++    const Lanes t243 = p4p_mul(in[10], t242);  // d1
++    const Lanes t244 = p4p_mad(in[10], t241, t243);  // d1
++    const Lanes t245 = p4p_mul(in[6], t244);  // b0
++    const Lanes t246 = p4p_mad(in[6], t240, t245);  // b0
++    const Lanes t247 = p4p_mad(in[11], t236, t246);  // d2
++    const Lanes t248 = p4p_mad(in[6], t106, t231);  // b0
++    const Lanes t249 = p4p_mul(in[11], t248);  // d2
++    const Lanes t250 = p4p_mul(in[11], t249);  // d2
++    const Lanes t251 = p4p_mad(in[2], K4, t86);  // a2
++    const Lanes t252 = p4p_mad(in[1], Km8, t251);  // a1
++    const Lanes t253 = p4p_mad(in[0], K8, t252);  // a0
++    const Lanes t254 = p4p_mul(in[11], t253);  // d2
++    const Lanes t255 = p4p_mul(in[6], t254);  // b0
++    const Lanes t256 = p4p_mad(in[0], Km4, t145);  // a0
++    const Lanes t257 = p4p_mul(in[11], t256);  // d2
++    const Lanes t258 = p4p_mul(in[6], t257);  // b0
++    const Lanes t259 = p4p_mul(in[6], t258);  // b0
++    const Lanes t260 = p4p_mad(in[11], t255, t259);  // d2
++    const Lanes t261 = p4p_mad(in[11], t250, t260);  // d2
++    const Lanes t262 = p4p_mad(in[11], t229, t113);  // d2
++    const Lanes t263 = p4p_mul(in[9], t262);  // d0
++    const Lanes t264 = p4p_mad(in[9], t263, t243);  // d0
++    const Lanes t265 = p4p_mul(in[6], t264);  // b0
++    const Lanes t266 = p4p_mad(in[4], Km8, t193);  // c1
++    const Lanes t267 = p4p_mad(in[2], Km4, t266);  // a2
++    const Lanes t268 = p4p_mad(in[1], Km4, t267);  // a1
++    const Lanes t269 = p4p_mad(in[0], Km4, t268);  // a0
++    const Lanes t270 = p4p_mul(in[9], t269);  // d0
++    const Lanes t271 = p4p_mul(in[11], t270);  // d2
++    const Lanes t272 = p4p_mul(in[10], t271);  // d1
++    const Lanes t273 = p4p_mul(in[10], K8);  // d1
++    const Lanes t274 = p4p_mul(in[9], K8);  // d0
++    const Lanes t275 = p4p_mul(in[10], t274);  // d1
++    const Lanes t276 = p4p_mad(in[10], t273, t275);  // d1
++    const Lanes t277 = p4p_mad(in[4], Km8, t207);  // c1
++    const Lanes t278 = p4p_mad(in[1], K8, t277);  // a1
++    const Lanes t279 = p4p_mul(in[9], t278);  // d0
++    const Lanes t280 = p4p_mul(in[9], t231);  // d0
++    const Lanes t281 = p4p_mul(in[9], t280);  // d0
++    const Lanes t282 = p4p_mad(in[10], t279, t281);  // d1
++    const Lanes t283 = p4p_mad(in[0], t276, t282);  // a0
++    const Lanes t284 = p4p_mul(in[11], t283);  // d2
++    const Lanes t285 = p4p_mad(in[11], t272, t284);  // d2
++    const Lanes t286 = p4p_mul(in[11], K8);  // d2
++    const Lanes t287 = p4p_mul(in[11], t286);  // d2
++    const Lanes t288 = p4p_mul(in[11], Km16);  // d2
++    const Lanes t289 = p4p_mul(in[11], t288);  // d2
++    const Lanes t290 = p4p_mad(in[11], t287, t289);  // d2
++    const Lanes t291 = p4p_mul(in[0], t290);  // a0
++    const Lanes t292 = p4p_mul(in[10], t291);  // d1
++    const Lanes t293 = p4p_mul(in[4], K16);  // c1
++    const Lanes t294 = p4p_mul(in[9], t293);  // d0
++    const Lanes t295 = p4p_mul(in[11], t294);  // d2
++    const Lanes t296 = p4p_mul(in[11], t295);  // d2
++    const Lanes t297 = p4p_mul(in[10], t296);  // d1
++    const Lanes t298 = p4p_mad(in[10], t292, t297);  // d1
++    const Lanes t299 = p4p_mad(in[6], t285, t298);  // b0
++    const Lanes t300 = p4p_mad(in[6], t265, t299);  // b0
++    const Lanes t301 = p4p_mad(in[8], t261, t300);  // b2
++    const Lanes t302 = p4p_mad(in[7], t247, t301);  // b1
++    x0 = t103;
++    x1 = t220;
++    x2 = t302;
++}
+diff --git a/modules/geometry/src/solvepnp.cpp b/modules/geometry/src/solvepnp.cpp
+index 4251927..8e6f536 100644
+--- a/modules/geometry/src/solvepnp.cpp
++++ b/modules/geometry/src/solvepnp.cpp
+@@ -196,6 +196,12 @@ bool solvePnPRansac(InputArray _opoints, InputArray _ipoints,
+     int npoints = std::max(opoints.checkVector(3, CV_32F), opoints.checkVector(3, CV_64F));
+     CV_Assert( npoints >= 4 && npoints == std::max(ipoints.checkVector(2, CV_32F), ipoints.checkVector(2, CV_64F)) );
+ 
++    // The four-point method is built for scoring many samples quickly, so it runs inside USAC,
++    // which calls the minimal solver on sample indices without per-sample matrix overhead.
++    if (flags == SOLVEPNP_LOP4P && npoints > 4)
++        return usac::solvePnPRansacLOP4P(opoints, ipoints, _cameraMatrix, _distCoeffs, _rvec, _tvec,
++                                       iterationsCount, reprojectionError, confidence, _inliers);
++
+     CV_Assert(opoints.isContinuous());
+     CV_Assert(opoints.depth() == CV_32F || opoints.depth() == CV_64F);
+     CV_Assert((opoints.rows == 1 && opoints.channels() == 3) || opoints.cols*opoints.channels() == 3);
+@@ -213,7 +219,7 @@ bool solvePnPRansac(InputArray _opoints, InputArray _ipoints,
+     int model_points = 5;
+     int ransac_kernel_method = SOLVEPNP_EPNP;
+ 
+-    if( flags == SOLVEPNP_P3P || flags == SOLVEPNP_AP3P)
++    if( flags == SOLVEPNP_P3P || flags == SOLVEPNP_AP3P || flags == SOLVEPNP_LOP4P)
+     {
+         model_points = 4;
+         ransac_kernel_method = flags;
+@@ -961,9 +967,19 @@ int solvePnPGeneric( InputArray _opoints, InputArray _ipoints,
+         sqpnp::PoseSolver solver;
+         solver.solve(opoints, undistortedPoints, vec_rvecs, vec_tvecs);
+     }
++    else if (flags == SOLVEPNP_LOP4P)
++    {
++        CV_CheckEQ(npoints, 4, "SOLVEPNP_LOP4P needs exactly 4 points");
++        Mat rvec, tvec;
++        if (std::isfinite(solveLOP4P(opoints, ipoints, cameraMatrix, distCoeffs, rvec, tvec)))
++        {
++            vec_rvecs.push_back(rvec);
++            vec_tvecs.push_back(tvec);
++        }
++    }
+     else
+         CV_Error(cv::Error::StsBadArg, "The flags argument must be one of SOLVEPNP_ITERATIVE, SOLVEPNP_P3P, "
+-            "SOLVEPNP_EPNP, SOLVEPNP_AP3P, SOLVEPNP_IPPE, SOLVEPNP_IPPE_SQUARE or SOLVEPNP_SQPNP");
++            "SOLVEPNP_EPNP, SOLVEPNP_AP3P, SOLVEPNP_IPPE, SOLVEPNP_IPPE_SQUARE, SOLVEPNP_SQPNP or SOLVEPNP_LOP4P");
+ 
+     CV_Assert(vec_rvecs.size() == vec_tvecs.size());
+ 
+diff --git a/modules/geometry/src/usac.hpp b/modules/geometry/src/usac.hpp
+index 35efdad..5f2ee4c 100644
+--- a/modules/geometry/src/usac.hpp
++++ b/modules/geometry/src/usac.hpp
+@@ -6,7 +6,7 @@
+ #define OPENCV_USAC_USAC_HPP
+ 
+ namespace cv { namespace usac {
+-enum EstimationMethod { HOMOGRAPHY=0, FUNDAMENTAL=1, FUNDAMENTAL8=2, ESSENTIAL=3, AFFINE=4, P3P=5, P6P=6, PLANE=7, SPHERE=8};
++enum EstimationMethod { HOMOGRAPHY=0, FUNDAMENTAL=1, FUNDAMENTAL8=2, ESSENTIAL=3, AFFINE=4, P3P=5, P6P=6, PLANE=7, SPHERE=8, LOP4P=9};
+ enum VerificationMethod { NULL_VERIFIER=0, SPRT_VERIFIER=1, ASPRT=2 };
+ enum ErrorMetric {DIST_TO_LINE=0, SAMPSON_ERR=1, SGD_ERR=2, SYMM_REPR_ERR=3, FORW_REPR_ERR=4, RERPOJ=5, POINT_TO_PLANE=6, POINT_TO_SPHERE=7};
+ enum MethodSolver { GEM_SOLVER=0, SVD_SOLVER=1 };
+@@ -127,6 +127,17 @@ public:
+     static Ptr<P3PSolver> create(const Mat &points_, const Mat &calib_norm_pts, const Mat &K);
+ };
+ 
++// Lehavi-Osserman four-point solver (see p4p.hpp), with early rejection of inconsistent samples.
++class LOP4PSolver : public MinimalSolver {
++public:
++    // A sample is rejected before its pose is computed when m * s^2 > max_scaled_error, where m is
++    // its consistency measure and s^2 the mean squared distance between its four unit rays.
++    // m * s^2 grows in proportion to the angular image noise, so max_scaled_error is set from the
++    // inlier threshold in pixels divided by the focal length.
++    static Ptr<LOP4PSolver> create(const Mat &points_, const Mat &calib_norm_pts, const Mat &K,
++                                 double max_scaled_error);
++};
++
+ //-------------------------- AFFINE -----------------------
+ class AffineMinimalSolver : public MinimalSolver {
+ public:
+@@ -954,6 +965,13 @@ bool solvePnPRansac( InputArray objectPoints, InputArray imagePoints,
+          float reprojectionError, double confidence,
+          OutputArray inliers, int flags);
+ 
++// solvePnPRansac with flags == SOLVEPNP_LOP4P: USAC with the four-point solver, without local
++// optimization and with the final polish (see setParameters)
++bool solvePnPRansacLOP4P( InputArray objectPoints, InputArray imagePoints,
++         InputArray cameraMatrix, InputArray distCoeffs,
++         OutputArray rvec, OutputArray tvec, int iterationsCount,
++         float reprojectionError, double confidence, OutputArray inliers);
++
+ Mat findEssentialMat( InputArray points1, InputArray points2,
+                       InputArray cameraMatrix1,
+                       int method, double prob,
+diff --git a/modules/geometry/src/usac/pnp_solver.cpp b/modules/geometry/src/usac/pnp_solver.cpp
+index f699e7c..8fd86b4 100644
+--- a/modules/geometry/src/usac/pnp_solver.cpp
++++ b/modules/geometry/src/usac/pnp_solver.cpp
+@@ -4,6 +4,7 @@
+ 
+ #include "../precomp.hpp"
+ #include "../usac.hpp"
++#include "../p4p.hpp"
+ #include "../polynom_solver.h"
+ #if defined(HAVE_EIGEN)
+ #include <Eigen/Eigen>
+@@ -411,6 +412,59 @@ public:
+ Ptr<P3PSolver> P3PSolver::create(const Mat &points_, const Mat &calib_norm_pts, const Mat &K) {
+     return makePtr<P3PSolverImpl>(points_, calib_norm_pts, K);
+ }
++
++class LOP4PSolverImpl : public LOP4PSolver {
++private:
++    /*
++     * points_mat: N x 5, u v x y z ((u, v) image point, (x, y, z) object point)
++     * calib_norm_points_mat: N x 3, K^-1 [u v 1]^T / ||K^-1 [u v 1]^T||
++     */
++    const Mat points_mat, calib_norm_points_mat;
++    const Matx33d K;
++    const double max_scaled_error;
++public:
++    LOP4PSolverImpl (const Mat &points_, const Mat &calib_norm_points_, const Mat &K_, double max_scaled_error_) :
++        points_mat(points_), calib_norm_points_mat(calib_norm_points_), K(K_), max_scaled_error(max_scaled_error_)
++    {
++        CV_DbgAssert(!points_mat.empty() && points_mat.isContinuous());
++        CV_DbgAssert(!calib_norm_points_mat.empty() && calib_norm_points_mat.isContinuous());
++    }
++
++    int estimate (const std::vector<int> &sample, std::vector<Mat> &models) const override {
++        const float * points = points_mat.ptr<float>();
++        const float * calib_norm_points = calib_norm_points_mat.ptr<float>();
++        Vec3d X[4], rays[4];
++        for (int i = 0; i < 4; i++) {
++            const int idx = 5*sample[i], c_idx = 3*sample[i];
++            X[i] = Vec3d(points[idx+2], points[idx+3], points[idx+4]);
++            rays[i] = Vec3d(calib_norm_points[c_idx], calib_norm_points[c_idx+1], calib_norm_points[c_idx+2]);
++        }
++        models.clear();
++        double scales[4];
++        // a sample with a mismatched point is rejected here, before the pose is computed
++        const double m = p4p::solveScales(X, rays, scales);
++        double s2 = 0;   // the rays are unit vectors: |q_i - q_j|^2 = 2 - 2 q_i.q_j
++        for (int i = 0; i < 4; i++)
++            for (int j = i + 1; j < 4; j++)
++                s2 += 2 - 2 * rays[i].dot(rays[j]);
++        if (!(m * (s2 / 6) <= max_scaled_error))   // also rejects NaN
++            return 0;
++        p4p::refineScales(X, rays, scales);
++        Matx33d R;
++        Vec3d t;
++        p4p::poseFromScales(X, rays, scales, R, t);
++        Matx34d P;
++        hconcat(K * R, K * t, P);
++        models.emplace_back(P);
++        return 1;
++    }
++    int getSampleSize() const override { return 4; }
++    int getMaxNumberOfSolutions () const override { return 1; }
++};
++Ptr<LOP4PSolver> LOP4PSolver::create(const Mat &points_, const Mat &calib_norm_pts, const Mat &K,
++                                 double max_scaled_error) {
++    return makePtr<LOP4PSolverImpl>(points_, calib_norm_pts, K, max_scaled_error);
++}
+ }}
+ 
+ #if defined(__APPLE__) && defined(__clang__)
+diff --git a/modules/geometry/src/usac/ransac_solvers.cpp b/modules/geometry/src/usac/ransac_solvers.cpp
+index 671d9d3..a340f15 100644
+--- a/modules/geometry/src/usac/ransac_solvers.cpp
++++ b/modules/geometry/src/usac/ransac_solvers.cpp
+@@ -24,6 +24,29 @@ UsacParams::UsacParams() {
+ }
+ 
+ namespace usac {
++// Four-point solver (SOLVEPNP_LOP4P): early rejection of samples.
++// A sample is rejected before its pose is computed when m * s^2 > LOP4P_REJECT_FACTOR * t / f, where m is
++// the consistency measure of p4p::solveScales, s^2 the mean squared distance between the sample's four
++// unit rays, t the inlier threshold in pixels and f the focal length in pixels. Rejection saves the pose
++// computation (about 3.6 us against 0.2 us for m) and the verification of the model on all points.
++// Why this form: m * s^2 * f is in pixels, and for correct samples it is a few times the pixel noise
++// (median 2.4 times over the settings tried), so it can be compared with t. m alone grows more than
++// tenfold when the object is four times farther away.
++// Why the factor 3: with the settings used for LOP4P (see setParameters) on 5,760 synthetic scenes per
++// inlier threshold (3 sigma, and the default 8 px), the rotation errors were the same within sampling
++// noise for every factor from 1 to 10 and without rejection (scenes more than 5 degrees off: 3.2-3.4%
++// and 3.4-3.6%). The speed relative to P3P under the same settings was 1.7x and 1.7x at factor 1,
++// 1.6x and 1.5x at 3, 1.3x and 1.0x at 10, and 0.45x without rejection. 3 keeps most of the speed and
++// is not at the edge of the range.
++// With an inlier threshold of 3 sigma it rejects about 20% of correct samples (10% to 47% depending on the
++// setting, most where the object is small in the image relative to the noise) and about 98% of samples
++// with one wrong correspondence (78% to 100%). Measurements: modules/geometry/misc/p4p/README.md.
++static const double LOP4P_REJECT_FACTOR = 3;
++// Time of one estimation relative to the verification of one point, for SPRT. Measured: a rejected
++// sample costs about 60 point checks and an accepted one about 1200, so 300 matches an acceptance
++// rate of about a fifth. Values of 150, 300 and 1000 gave identical results in a test on 11,520 scenes.
++static const double LOP4P_EST_TO_VER_TIME = 300;
++
+ int mergePoints (InputArray pts1_, InputArray pts2_, Mat &pts, bool ispnp);
+ void setParameters (int flag, Ptr<Model> &params, EstimationMethod estimator, double thr,
+                     int max_iters, double conf, bool mask_needed);
+@@ -371,7 +394,13 @@ void UniversalRANSAC::initialize (int state, Ptr<MinimalSolver> &min_solver, Ptr
+             _fo_solver = LarssonOptimizer::create(calib_points, K1, K2, params->getLevMarqIters(), false/*E*/);
+     } else if (params->isPnP()) {
+         degeneracy = makePtr<Degeneracy>();
+-        if (min_sample_size == 3) {
++        if (params->getEstimator() == EstimationMethod::LOP4P) {
++            // the threshold is squared at this point; focal length in pixels from K
++            const double focal = 0.5 * (K1.at<double>(0, 0) + K1.at<double>(1, 1));
++            min_solver = LOP4PSolver::create(points, calib_points, K1,
++                                             LOP4P_REJECT_FACTOR * std::sqrt(threshold) / focal);
++            non_min_solver = DLSPnP::create(points, calib_points, K1);
++        } else if (min_sample_size == 3) {
+             min_solver = P3PSolver::create(points, calib_points, K1);
+             non_min_solver = DLSPnP::create(points, calib_points, K1);
+         } else {
+@@ -522,7 +551,8 @@ int UniversalRANSAC::getIndependentInliers (const Mat &model_, const std::vector
+         // convert E to F
+         model = Mat(Matx33d(K2).inv().t() * Matx33d(model) * Matx33d(K1).inv());
+         sample_size = 5;
+-    } else if (params->isPnP() || params->getEstimator() == EstimationMethod::AFFINE) sample_size = 3;
++    } else if (params->getEstimator() == EstimationMethod::LOP4P) sample_size = 4;  // 4-point samples
++    else if (params->isPnP() || params->getEstimator() == EstimationMethod::AFFINE) sample_size = 3;
+     else
+         CV_Error(cv::Error::StsNotImplemented, "Method for independent inliers is not implemented for this problem");
+     if (num_inliers_ <= sample_size) return 0; // minimal sample size generates model
+@@ -1218,6 +1248,14 @@ void setParameters (int flag, Ptr<Model> &params, EstimationMethod estimator, do
+             params->setLOIterations(10);
+         params->setLOIterativeIters(0);
+         params->setFinalLSQ(3);
++    } else if (estimator == EstimationMethod::LOP4P) {
++        // No local optimization during the search; the final polish on all inliers stays on.
++        // Measured with this solver (misc/p4p/README.md): local optimization takes about 5 ms per call
++        // for 500 points, 4 times everything else together. Once the final polish is on, it lowers the
++        // rotation error that 95% of the scenes stay below by about 0.2 degrees and leaves the median and the
++        // mean unchanged.
++        params->setLocalOptimization(LocalOptimMethod::LOCAL_OPTIM_NULL);
++        params->setFinalLSQ(3);
+     }
+ 
+     params->maskRequired(mask_needed);
+@@ -1274,13 +1312,12 @@ Mat findEssentialMat (InputArray points1, InputArray points2, InputArray cameraM
+     return Mat();
+ }
+ 
+-bool solvePnPRansac( InputArray objectPoints, InputArray imagePoints,
++static bool solvePnPRansacWith( InputArray objectPoints, InputArray imagePoints,
+        InputArray cameraMatrix, InputArray distCoeffs, OutputArray rvec, OutputArray tvec,
+-       bool /*useExtrinsicGuess*/, int max_iters, float thr, double conf,
+-       OutputArray inliers, int method) {
++       int max_iters, float thr, double conf, OutputArray inliers, int method,
++       EstimationMethod estimator) {
+     Ptr<Model> params;
+-    setParameters(method, params, cameraMatrix.empty() ? EstimationMethod ::P6P : EstimationMethod ::P3P,
+-            thr, max_iters, conf, inliers.needed());
++    setParameters(method, params, estimator, thr, max_iters, conf, inliers.needed());
+     Ptr<RansacOutput> ransac_output;
+     if (run(params, imagePoints, objectPoints,
+             ransac_output, cameraMatrix, noArray(), distCoeffs, noArray())) {
+@@ -1300,6 +1337,23 @@ bool solvePnPRansac( InputArray objectPoints, InputArray imagePoints,
+     return false;
+ }
+ 
++bool solvePnPRansac( InputArray objectPoints, InputArray imagePoints,
++       InputArray cameraMatrix, InputArray distCoeffs, OutputArray rvec, OutputArray tvec,
++       bool /*useExtrinsicGuess*/, int max_iters, float thr, double conf,
++       OutputArray inliers, int method) {
++    return solvePnPRansacWith(objectPoints, imagePoints, cameraMatrix, distCoeffs, rvec, tvec,
++            max_iters, thr, conf, inliers, method,
++            cameraMatrix.empty() ? EstimationMethod ::P6P : EstimationMethod ::P3P);
++}
++
++bool solvePnPRansacLOP4P( InputArray objectPoints, InputArray imagePoints,
++       InputArray cameraMatrix, InputArray distCoeffs, OutputArray rvec, OutputArray tvec,
++       int max_iters, float thr, double conf, OutputArray inliers) {
++    CV_CheckFalse(cameraMatrix.empty(), "SOLVEPNP_LOP4P needs the camera matrix");
++    return solvePnPRansacWith(objectPoints, imagePoints, cameraMatrix, distCoeffs, rvec, tvec,
++            max_iters, thr, conf, inliers, USAC_DEFAULT, EstimationMethod ::LOP4P);
++}
++
+ Mat estimateAffine2D(InputArray from, InputArray to, OutputArray mask, int method,
+         double thr, int max_iters, double conf, int /*refineIters*/) {
+     Ptr<Model> params;
+@@ -1419,6 +1473,9 @@ public:
+             case (EstimationMethod::P6P):
+                 avg_num_models = 1; model_est_to_ver_time = 300;
+                 sample_size = 6; est_error = ErrorMetric ::RERPOJ; break;
++            case (EstimationMethod::LOP4P):
++                avg_num_models = 1; model_est_to_ver_time = LOP4P_EST_TO_VER_TIME;
++                sample_size = 4; est_error = ErrorMetric ::RERPOJ; break;
+             case (EstimationMethod::PLANE):
+                 avg_num_models = 1; model_est_to_ver_time = 100;
+                 sample_size = 3; est_error = ErrorMetric ::POINT_TO_PLANE; break;
+@@ -1432,7 +1489,8 @@ public:
+             polisher = PolishingMethod::MAGSAC;
+ 
+         // for PnP problem we can use only KNN graph
+-        if (estimator_ == EstimationMethod::P3P || estimator_ == EstimationMethod::P6P) {
++        if (estimator_ == EstimationMethod::P3P || estimator_ == EstimationMethod::P6P ||
++            estimator_ == EstimationMethod::LOP4P) {
+             polisher = LSQ_POLISHER;
+             neighborsType = NeighborSearchMethod::NEIGH_FLANN_KNN;
+             k_nearest_neighbors = 2;
+@@ -1513,7 +1571,8 @@ public:
+     bool isHomography () const override { return estimator == EstimationMethod::HOMOGRAPHY; }
+     bool isEssential () const override { return estimator == EstimationMethod::ESSENTIAL; }
+     bool isPnP() const override {
+-        return estimator == EstimationMethod ::P3P || estimator == EstimationMethod ::P6P;
++        return estimator == EstimationMethod ::P3P || estimator == EstimationMethod ::P6P ||
++               estimator == EstimationMethod ::LOP4P;
+     }
+ };
+ 
+diff --git a/modules/geometry/test/test_solvep4p.cpp b/modules/geometry/test/test_solvep4p.cpp
+new file mode 100644
+index 0000000..4a0cbbf
+--- /dev/null
++++ b/modules/geometry/test/test_solvep4p.cpp
+@@ -0,0 +1,310 @@
++// This file is part of OpenCV project.
++// It is subject to the license terms in the LICENSE file found in the top-level directory
++// of this distribution and at http://opencv.org/license.html.
++
++#include "test_precomp.hpp"
++
++namespace opencv_test { namespace {
++
++// Example 5.3 of Lehavi-Osserman (arXiv:2501.13058), where the depths are known exactly.
++static void example53(std::vector<Point3d>& P, std::vector<Point2d>& p, double depths[4])
++{
++    P = { Point3d(0, 0, 0), Point3d(1, 0, 0), Point3d(1, 1, 0), Point3d(0, 0, 3) };
++    const Vec3d L[4] = { Vec3d(2, 1, 1), Vec3d(17, 9, 13), Vec3d(11, 12, 15), Vec3d(8, -11, 16) };
++    const double zA[4] = { 1, 5.0 / 3, 4.0 / 3, 3 };  // depths with point 3 on the optical axis
++    const Vec3d q3(L[3][0] / L[3][2], L[3][1] / L[3][2], 1);
++    p.resize(4);
++    for (int i = 0; i < 4; i++)
++    {
++        p[i] = Point2d(L[i][0] / L[i][2], L[i][1] / L[i][2]);
++        depths[i] = cv::norm(q3) / Vec3d(p[i].x, p[i].y, 1).dot(q3) * zA[i];  // Proposition 4.3
++    }
++}
++
++static Matx33d cameraMatrix800() { return Matx33d(800, 0, 320, 0, 800, 240, 0, 0, 1); }
++
++// Random pose looking at a point cloud around the origin, which stays in front of the camera.
++static void randomPose(RNG& rng, Vec3d& rvec, Vec3d& tvec)
++{
++    Vec3d axis(rng.gaussian(1), rng.gaussian(1), rng.gaussian(1));
++    rvec = axis * (rng.uniform(0.0, CV_PI) / cv::norm(axis));
++    tvec = Vec3d(rng.uniform(-0.5, 0.5), rng.uniform(-0.5, 0.5), rng.uniform(4.0, 8.0));
++}
++
++static double rotationErrorDeg(const Vec3d& r1, const Vec3d& r2)
++{
++    Matx33d R1, R2;
++    cv::Rodrigues(r1, R1);
++    cv::Rodrigues(r2, R2);
++    const Matx33d M = R1.t() * R2;
++    const double c = (M(0, 0) + M(1, 1) + M(2, 2) - 1) / 2;
++    return std::acos(std::max(-1.0, std::min(1.0, c))) * 180 / CV_PI;
++}
++
++TEST(Calib3d_SolveLOP4P, example_5_3)
++{
++    std::vector<Point3d> P;
++    std::vector<Point2d> p;
++    double expected[4];
++    example53(P, p, expected);
++
++    Mat rvec, tvec, depths;
++    const double err = solveLOP4P(P, p, Matx33d::eye(), noArray(), rvec, tvec, depths);
++    EXPECT_LT(err, 1e-9);
++    ASSERT_EQ(depths.total(), 4u);
++    for (int i = 0; i < 4; i++)
++        EXPECT_NEAR(depths.at<double>(i), expected[i], 1e-9 * expected[i]) << "point " << i;
++
++    // the pose brings each object point onto its ray, at the expected depth
++    Matx33d R;
++    cv::Rodrigues(rvec, R);
++    for (int i = 0; i < 4; i++)
++    {
++        const Vec3d X = R * Vec3d(P[i].x, P[i].y, P[i].z) + Vec3d(tvec);
++        EXPECT_LT(cv::norm(X - Vec3d(p[i].x, p[i].y, 1) * expected[i]), 1e-9) << "point " << i;
++    }
++}
++
++TEST(Calib3d_SolveLOP4P, float_and_double_input)
++{
++    std::vector<Point3d> P;
++    std::vector<Point2d> p;
++    double expected[4];
++    example53(P, p, expected);
++    std::vector<Point3f> Pf(P.begin(), P.end());
++    std::vector<Point2f> pf(p.begin(), p.end());
++
++    Mat rvec, tvec, rvecF, tvecF;
++    EXPECT_LT(solveLOP4P(P, p, Matx33d::eye(), noArray(), rvec, tvec), 1e-9);
++    EXPECT_LT(solveLOP4P(Pf, pf, Matx33f::eye(), noArray(), rvecF, tvecF), 1e-5);
++    EXPECT_LE(cvtest::norm(rvec, rvecF, NORM_INF), 1e-5);
++    EXPECT_LE(cvtest::norm(tvec, tvecF, NORM_INF), 1e-5);
++}
++
++TEST(Calib3d_SolveLOP4P, wrong_number_of_points)
++{
++    std::vector<Point3d> P(5, Point3d(0, 0, 1));
++    std::vector<Point2d> p(5, Point2d(0, 0));
++    Mat rvec, tvec;
++    EXPECT_THROW(solveLOP4P(P, p, Matx33d::eye(), noArray(), rvec, tvec), cv::Exception);
++    EXPECT_THROW(solvePnP(P, p, Matx33d::eye(), noArray(), rvec, tvec, false, SOLVEPNP_LOP4P), cv::Exception);
++}
++
++// Object points with no determined pose are reported as a failure, not as a wrong pose.
++TEST(Calib3d_SolveLOP4P, degenerate_object_points)
++{
++    const Matx33d K = cameraMatrix800();
++    const Vec3d rgt(0.3, -0.2, 0.5), tgt(0.1, -0.2, 6.0);
++    const std::vector<std::vector<Point3d> > cases = {
++        { Point3d(0.5, 0.2, 0.1), Point3d(0.5, 0.2, 0.1), Point3d(0.5, 0.2, 0.1), Point3d(0.5, 0.2, 0.1) },  // one point
++        { Point3d(0, 0, 0), Point3d(1, 0, 0), Point3d(1, 0, 0), Point3d(0, 1, 0.5) },                        // two coincide
++        { Point3d(0, 0, 0), Point3d(1, 0, 0), Point3d(2, 0, 0), Point3d(3, 0, 0) },                          // on a line
++        { Point3d(0.1, 0.2, 0.3), Point3d(0.4, 0.1, 0.9), Point3d(0.7, 0.0, 1.5), Point3d(-0.2, 0.3, -0.3) } // on a line
++    };
++    for (size_t c = 0; c < cases.size(); c++)
++        for (int useFloat = 0; useFloat < 2; useFloat++)
++        {
++            std::vector<Point2d> p;
++            projectPoints(cases[c], rgt, tgt, K, noArray(), p);
++            Mat P = Mat(cases[c]).clone(), rvec, tvec;
++            if (useFloat)
++                P.convertTo(P, CV_32F);
++            EXPECT_TRUE(cvIsInf(solveLOP4P(P, p, K, noArray(), rvec, tvec))) << "case " << c << ", float " << useFloat;
++            EXPECT_TRUE(rvec.empty()) << "case " << c << ", float " << useFloat;
++            EXPECT_FALSE(solvePnP(P, p, K, noArray(), rvec, tvec, false, SOLVEPNP_LOP4P)) << "case " << c;
++            std::vector<Mat> rvecs, tvecs;
++            EXPECT_EQ(solvePnPGeneric(P, p, K, noArray(), rvecs, tvecs, false, SOLVEPNP_LOP4P), 0) << "case " << c;
++        }
++}
++
++// Noiseless random scenes, with lens distortion.
++TEST(Calib3d_SolveLOP4P, random_poses)
++{
++    RNG rng(0x5eed);
++    const Matx33d K = cameraMatrix800();
++    const Vec<double, 5> dist(-0.1, 0.01, 0.001, -0.001, 0);
++    const int N = 2000;
++    int failed = 0, imprecise = 0;
++    for (int iter = 0; iter < N; iter++)
++    {
++        std::vector<Point3d> P(4);
++        for (auto& X : P)
++            X = Point3d(rng.uniform(-1., 1.), rng.uniform(-1., 1.), rng.uniform(-1., 1.));
++        Vec3d rgt, tgt;
++        randomPose(rng, rgt, tgt);
++        std::vector<Point2d> p;
++        projectPoints(P, rgt, tgt, K, dist, p);
++
++        Mat rvec, tvec;
++        const double measure = solveLOP4P(P, p, K, dist, rvec, tvec);   // in pixels; the data are exact
++        if (!(measure < 1e-3))
++        {
++            failed++;
++            continue;
++        }
++        const double eR = rotationErrorDeg(Vec3d(rvec), rgt), et = cv::norm(Vec3d(tvec) - tgt);
++        EXPECT_LT(eR, 1e-2);
++        EXPECT_LT(et, 1e-3);
++        imprecise += eR > 1e-4 || et > 1e-5;
++    }
++    // on x86-64 (AVX2 and SSE2 paths) no sample fails and none is imprecise
++    EXPECT_LE(failed, N / 200);
++    EXPECT_LE(imprecise, N / 200);
++}
++
++// Configurations that are degenerate for some other solvers.
++TEST(Calib3d_SolveLOP4P, coplanar_and_three_collinear)
++{
++    RNG rng(0x2bad);
++    const Matx33d K = cameraMatrix800();
++    for (int kind = 0; kind < 2; kind++)
++    {
++        const int N = 1000;
++        int good = 0;
++        for (int iter = 0; iter < N; iter++)
++        {
++            std::vector<Point3d> P(4);
++            if (kind == 0)
++                for (auto& X : P)
++                {
++                    const double a = rng.uniform(0., 2 * CV_PI);
++                    X = Point3d(std::cos(a), std::sin(a), 0);
++                }
++            else
++            {
++                P[0] = Point3d(1, 0, 0); P[1] = Point3d(-1, 0, 0);
++                P[2] = Point3d(rng.uniform(-0.8, 0.8), 0, 0);
++                P[3] = Point3d(rng.uniform(-1., 1.), rng.uniform(-1., 1.), rng.uniform(-1., 1.));
++            }
++            Vec3d rgt, tgt;
++            randomPose(rng, rgt, tgt);
++            std::vector<Point2d> p;
++            projectPoints(P, rgt, tgt, K, noArray(), p);
++            Mat rvec, tvec;
++            if (cvIsInf(solveLOP4P(P, p, K, noArray(), rvec, tvec)) == 0 &&
++                rotationErrorDeg(Vec3d(rvec), rgt) < 1e-3 && cv::norm(Vec3d(tvec) - tgt) < 1e-4)
++                good++;
++        }
++        // on x86-64: 964 or 965 coplanar samples and all three-collinear samples, depending on the SIMD path;
++        // the remaining coplanar ones are close to degenerate and come out imprecise
++        EXPECT_GE(good, N * (kind == 0 ? 94 : 99) / 100) << (kind == 0 ? "coplanar" : "three collinear");
++    }
++}
++
++// The returned measure is in pixels: a few times the image noise for correct correspondences, and
++// much larger when one correspondence is wrong, at any distance of the object. solvePnPRansac
++// rejects a sample when the measure is more than 3 times the inlier threshold.
++TEST(Calib3d_SolveLOP4P, measure_separates_correct_from_mismatched)
++{
++    RNG rng(0xbad5eed);
++    const Matx33d K = cameraMatrix800();
++    const double sigma = 0.5, inlierThreshold = 3 * sigma;
++    for (double distance : { 4.0, 16.0 })
++    {
++        const int N = 1000;
++        int correctKept = 0, wrongRejected = 0;
++        std::vector<double> correct;
++        for (int iter = 0; iter < 2 * N; iter++)
++        {
++            const bool wrong = iter >= N;
++            std::vector<Point3d> P(4);
++            for (auto& X : P)
++                X = Point3d(rng.uniform(-1., 1.), rng.uniform(-1., 1.), rng.uniform(-1., 1.));
++            Vec3d rgt, tgt;
++            randomPose(rng, rgt, tgt);
++            tgt[2] = distance;
++            std::vector<Point2d> p;
++            projectPoints(P, rgt, tgt, K, noArray(), p);
++            for (auto& x : p)
++                x += Point2d(rng.gaussian(sigma), rng.gaussian(sigma));
++            if (wrong)
++                p[rng.uniform(0, 4)] = Point2d(rng.uniform(0., 640.), rng.uniform(0., 480.));
++            Mat rvec, tvec;
++            const double measure = solveLOP4P(P, p, K, noArray(), rvec, tvec);
++            const bool reject = !(measure <= 3 * inlierThreshold);
++            if (wrong) wrongRejected += reject; else { correctKept += !reject; correct.push_back(measure); }
++        }
++        std::sort(correct.begin(), correct.end());
++        // on x86-64: 81-82% of correct samples kept, 99% of wrong samples rejected; the median measure of
++        // correct samples is 3.0 (near) and 1.9 (far) times the noise
++        EXPECT_GE(correctKept, N * 75 / 100) << "distance " << distance;
++        EXPECT_GE(wrongRejected, N * 97 / 100) << "distance " << distance;
++        EXPECT_GT(correct[N / 2], 1.0 * sigma) << "distance " << distance;
++        EXPECT_LT(correct[N / 2], 5.0 * sigma) << "distance " << distance;
++    }
++}
++
++TEST(Calib3d_SolveLOP4P, solvePnP_flag)
++{
++    RNG rng(0x1234);
++    const Matx33d K = cameraMatrix800();
++    std::vector<Point3f> P(4);
++    for (auto& X : P)
++        X = Point3f(rng.uniform(-1.f, 1.f), rng.uniform(-1.f, 1.f), rng.uniform(-1.f, 1.f));
++    Vec3d rgt, tgt;
++    randomPose(rng, rgt, tgt);
++    std::vector<Point2f> p;
++    projectPoints(P, rgt, tgt, K, noArray(), p);
++
++    Mat rvec0, tvec0, rvec, tvec;
++    const double measure = solveLOP4P(P, p, K, noArray(), rvec0, tvec0);
++    ASSERT_LT(measure, 1e-2);  // pixels; the image points are float
++    ASSERT_TRUE(solvePnP(P, p, K, noArray(), rvec, tvec, false, SOLVEPNP_LOP4P));
++    EXPECT_LE(cvtest::norm(rvec, rvec0, NORM_INF), 1e-12);
++    EXPECT_LE(cvtest::norm(tvec, tvec0, NORM_INF), 1e-12);
++
++    std::vector<Mat> rvecs, tvecs;
++    std::vector<double> reprojErr;
++    EXPECT_EQ(solvePnPGeneric(P, p, K, noArray(), rvecs, tvecs, false, SOLVEPNP_LOP4P,
++                              noArray(), noArray(), reprojErr), 1);
++    ASSERT_EQ(reprojErr.size(), 1u);
++    EXPECT_LT(reprojErr[0], 1e-2);  // pixels; the image points are float
++
++    // exactly 4 points in solvePnPRansac: solved directly
++    std::vector<int> inliers;
++    ASSERT_TRUE(solvePnPRansac(P, p, K, noArray(), rvec, tvec, false, 100, 1.f, 0.99, inliers, SOLVEPNP_LOP4P));
++    EXPECT_EQ(inliers.size(), 4u);
++    EXPECT_LE(cvtest::norm(rvec, rvec0, NORM_INF), 1e-12);
++}
++
++TEST(Calib3d_SolveLOP4P, solvePnPRansac_with_outliers)
++{
++    RNG rng(0xfeed);
++    const Matx33d K = cameraMatrix800();
++    const Matx33f Kf = K;
++    for (int trial = 0; trial < 10; trial++)
++    {
++        const int n = 300, nOutliers = n * 3 / 10;
++        std::vector<Point3f> P(n);
++        for (auto& X : P)
++            X = Point3f(rng.uniform(-1.f, 1.f), rng.uniform(-1.f, 1.f), rng.uniform(-1.f, 1.f));
++        Vec3d rgt, tgt;
++        randomPose(rng, rgt, tgt);
++        std::vector<Point2f> p;
++        projectPoints(P, rgt, tgt, K, noArray(), p);
++        for (int i = 0; i < n; i++)
++        {
++            if (i < nOutliers)
++                p[i] = Point2f(rng.uniform(0.f, 640.f), rng.uniform(0.f, 480.f));
++            else
++                p[i] += Point2f((float)rng.gaussian(0.3), (float)rng.gaussian(0.3));
++        }
++
++        Mat rvec, tvec;
++        std::vector<int> inliers;
++        // single and double precision camera matrices, in turn
++        ASSERT_TRUE(solvePnPRansac(P, p, trial % 2 ? Mat(Kf) : Mat(K), noArray(), rvec, tvec, false, 1000, 2.f,
++                                   0.999, inliers, SOLVEPNP_LOP4P)) << "trial " << trial;
++        int trueInliers = 0;
++        for (int i : inliers)
++            trueInliers += i >= nOutliers;
++        // on x86-64: all 210 true inliers and no false one; rotation error up to 0.19 degrees without the
++        // final polish (builds without LAPACK and Eigen), up to 0.04 with it
++        EXPECT_LT(rotationErrorDeg(Vec3d(rvec), rgt), 0.5) << "trial " << trial;
++        EXPECT_LT(cv::norm(Vec3d(tvec) - tgt), 0.05) << "trial " << trial;
++        EXPECT_GE(trueInliers, (n - nOutliers) * 95 / 100) << "trial " << trial;
++        EXPECT_LE((int)inliers.size() - trueInliers, 5) << "trial " << trial;
++    }
++}
++
++}} // namespace
+diff --git a/modules/geometry/test/test_solvepnp_ransac.cpp b/modules/geometry/test/test_solvepnp_ransac.cpp
+index 81e6297..9e79232 100644
+--- a/modules/geometry/test/test_solvepnp_ransac.cpp
++++ b/modules/geometry/test/test_solvepnp_ransac.cpp
+@@ -189,6 +189,8 @@ static std::string printMethod(int method)
+         return "SOLVEPNP_IPPE_SQUARE";
+     case 6:
+         return "SOLVEPNP_SQPNP";
++    case 7:
++        return "SOLVEPNP_LOP4P";
+     default:
+         return "Unknown value";
+     }
+@@ -206,6 +208,7 @@ public:
+         eps[SOLVEPNP_IPPE] = 1.0e-2;
+         eps[SOLVEPNP_IPPE_SQUARE] = 1.0e-2;
+         eps[SOLVEPNP_SQPNP] = 1.0e-2;
++        eps[SOLVEPNP_LOP4P] = 1.0e-2;
+ 
+         totalTestsCount = 1000;
+ 
+@@ -463,6 +466,7 @@ public:
+         eps[SOLVEPNP_IPPE] = 1.0e-6;
+         eps[SOLVEPNP_IPPE_SQUARE] = 1.0e-6;
+         eps[SOLVEPNP_SQPNP] = 1.0e-6;
++        eps[SOLVEPNP_LOP4P] = 1.0e-4;
+ 
+         totalTestsCount = 1000;
+ 
+@@ -509,6 +513,7 @@ protected:
+                 epsilon_trans[SOLVEPNP_AP3P] = 1e-4;
+                 epsilon_trans[SOLVEPNP_IPPE] = 1e-4;
+                 epsilon_trans[SOLVEPNP_IPPE_SQUARE] = 1e-4;
++                epsilon_trans[SOLVEPNP_LOP4P] = 1e-4;
+ 
+                 epsilon_rot[SOLVEPNP_ITERATIVE] = 1e-4;
+                 epsilon_rot[SOLVEPNP_EPNP] = 5e-3;
+@@ -516,6 +521,7 @@ protected:
+                 epsilon_rot[SOLVEPNP_AP3P] = 1e-4;
+                 epsilon_rot[SOLVEPNP_IPPE] = 1e-4;
+                 epsilon_rot[SOLVEPNP_IPPE_SQUARE] = 1e-4;
++                epsilon_rot[SOLVEPNP_LOP4P] = 1e-4;
+             }
+         }
+ 
+@@ -538,6 +544,7 @@ protected:
+         {
+             case SOLVEPNP_P3P:
+             case SOLVEPNP_AP3P:
++            case SOLVEPNP_LOP4P:
+                 opoints = std::vector<Point3f>(points.begin(), points.begin()+4);
+                 break;
+             default:
+@@ -913,7 +920,7 @@ TEST(Calib3d_SolvePnP, input_type)
+             points3dF.push_back(Point3f( tagSize_2, -tagSize_2, 0));
+             points3dF.push_back(Point3f(-tagSize_2, -tagSize_2, 0));
+         }
+-        else if (method == SOLVEPNP_P3P || method == SOLVEPNP_AP3P)
++        else if (method == SOLVEPNP_P3P || method == SOLVEPNP_AP3P || method == SOLVEPNP_LOP4P)
+         {
+             points3d = vector<Point3d>(points3d_.begin(), points3d_.begin()+4);
+             points3dF = vector<Point3f>(points3dF_.begin(), points3dF_.begin()+4);
+@@ -1444,7 +1451,7 @@ TEST(Calib3d_SolvePnP, generic)
+ 
+                 vector<Point3d> p3d;
+                 vector<Point2d> p2d;
+-                if (method == SOLVEPNP_P3P || method == SOLVEPNP_AP3P ||
++                if (method == SOLVEPNP_P3P || method == SOLVEPNP_AP3P || method == SOLVEPNP_LOP4P ||
+                     method == SOLVEPNP_IPPE || method == SOLVEPNP_IPPE_SQUARE)
+                 {
+                     p3d = vector<Point3d>(p3d_.begin(), p3d_.begin()+4);
+@@ -1512,7 +1519,7 @@ TEST(Calib3d_SolvePnP, generic)
+ 
+                 vector<Point3f> p3f;
+                 vector<Point2f> p2f;
+-                if (method == SOLVEPNP_P3P || method == SOLVEPNP_AP3P ||
++                if (method == SOLVEPNP_P3P || method == SOLVEPNP_AP3P || method == SOLVEPNP_LOP4P ||
+                     method == SOLVEPNP_IPPE || method == SOLVEPNP_IPPE_SQUARE)
+                 {
+                     p3f = vector<Point3f>(p3f_.begin(), p3f_.begin()+4);

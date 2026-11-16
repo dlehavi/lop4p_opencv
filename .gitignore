@@ -1,0 +1,12 @@
+# CMake build folders (standalone/build, standalone/build2, ...)
+build*/
+
+# Python caches, written when gen_lop4p_coeffs.py or the analysis scripts run
+__pycache__/
+*.pyc
+
+# Output of the measurement programs (they write CSV files)
+calibration/*.csv
+
+# macOS
+.DS_Store
