@@ -273,10 +273,10 @@ index b1a495d..e71db8f 100644
         global solution to converge.
 diff --git a/modules/geometry/misc/p4p/README.md b/modules/geometry/misc/p4p/README.md
 new file mode 100644
-index 0000000..9f23a01
+index 0000000..20d78f1
 --- /dev/null
 +++ b/modules/geometry/misc/p4p/README.md
-@@ -0,0 +1,380 @@
+@@ -0,0 +1,382 @@
 +# LOP4P: notes on the implementation and its tuning
 +
 +Implementation of the four-point method of D. Lehavi and B. Osserman, "A polynomial formula for the
@@ -558,7 +558,9 @@ index 0000000..9f23a01
 +
 +Under these settings LOP4P is 1.6 times faster than P3P at 3 sigma and 1.5 times at 8 px, with the same
 +errors: at 3 sigma the difference of the mean rotation errors, LOP4P minus P3P, is +0.06 degrees (95%
-+interval -0.02 to +0.15), and that of the 95% values -0.06 (-0.19 to +0.01). On each shape separately
++interval -0.02 to +0.15), and that of the 95% values -0.06 (-0.19 to +0.01). The translation error
++leads to the same conclusion, and under these settings LOP4P is slightly better: LOP4P minus P3P, mean
++-0.015 percentage points (95% interval -0.028 to -0.002), 95% value -0.09 (-0.17 to -0.02). On each shape separately
 +the share of scenes above 5 degrees does not differ either (LOP4P minus P3P, percentage points: cube
 +-0.24, square -0.24, two lines +0.16, two planes -0.17; every 95% interval contains 0). With the search
 +alone the factor is 3.3, and with all of USAC's default stages 1.2: the more the refinement stages
