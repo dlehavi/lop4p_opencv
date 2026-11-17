@@ -20,3 +20,24 @@ for fn in sys.argv[1:]:
         k = D["method"] == m
         print("| %s | %.2f ms | %.2f | %.3f / %.2f / %.2f | %.1f %% |" % (label, D["time_ms"][k].mean(), ref / D["time_ms"][k].mean(),
                                                                          np.median(rot[k]), rot[k].mean(), np.percentile(rot[k], 95), 100 * (rot[k] > 5).mean()))
+    print("\nBy object (mean time; speed against P3P with the same settings; rotation error median / mean / 95%; above 5 degrees):\n")
+    print("| factor | " + " | ".join(("cube", "square", "two lines", "two planes")) + " |")
+    print("|---|---|---|---|---|")
+    for m, label in labels:
+        cells = []
+        for kind in range(4):
+            k = (D["method"] == m) & (D["kind"] == kind)
+            r = (D["method"] == "P3P_same_route") & (D["kind"] == kind)
+            if k.any():
+                cells.append("%.2f ms; %.2f; %.3f / %.2f / %.2f; %.1f %%" % (D["time_ms"][k].mean(), D["time_ms"][r].mean() / D["time_ms"][k].mean(),
+                             np.median(rot[k]), rot[k].mean(), np.percentile(rot[k], 95), 100 * (rot[k] > 5).mean()))
+        print("| %s | %s |" % (label, " | ".join(cells)))
+    cs = D["kind"] < 2
+    ref = D["time_ms"][cs & (D["method"] == "P3P_same_route")].mean()
+    print("\nCube and square only (the scenes of the earlier measurements): mean time; speed against P3P with the same settings; rotation error median / mean / 95%; above 5 degrees\n")
+    print("| factor | cube and square |")
+    print("|---|---|")
+    for m, label in labels:
+        k = cs & (D["method"] == m)
+        print("| %s | %.2f ms; %.2f; %.3f / %.2f / %.2f; %.1f %% |" % (label, D["time_ms"][k].mean(), ref / D["time_ms"][k].mean(),
+              np.median(rot[k]), rot[k].mean(), np.percentile(rot[k], 95), 100 * (rot[k] > 5).mean()))

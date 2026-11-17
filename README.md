@@ -31,6 +31,24 @@ Contents:
 
 ## What changed since the previous version
 
+* **Four object shapes instead of two.** Every RANSAC and single-sample measurement now also runs on
+  points on two skew lines and on two planes meeting at an edge, next to the cube and the square
+  (`calibration/scenes.hpp`; the cube and square scenes are unchanged). The new shapes are harder for
+  both methods. Under the same USAC stages LOP4P and P3P stay equal on each shape, at 1.6 times the
+  speed (pull-request text, table 1).
+* **Two machines for the patch, three for the stand-alone code.** All tables are now from an Intel Core
+  i7-8665U (AVX2). The earlier Xeon run (AVX-512) gives practically the same errors on the same scenes and
+  the same time ratios. The stand-alone solver was also run on an Apple M5 Pro (NEON).
+* **One sample per call against a batch**, on all three machines: the batch layout of the stand-alone
+  code is 1.2 to 2.3 times faster per sample, which is a fraction of a microsecond per sample. The
+  patch keeps the one-sample layout that USAC needs (pull-request text, "One sample per call against
+  a batch").
+* The patch says the same: its README (`misc/p4p/README.md`), the documentation and the comments at
+  the constants now give the numbers of the four-shape run.
+* `calibration/CMakeLists.txt` builds the measurement programs.
+
+The changes of the version before:
+
 * **New folder `standalone/`.** The solver as plain C++ with no dependencies, with tests, a timing program
   and a second entry point that solves many configurations per call (each SIMD lane holds a different
   configuration). That layout is the faster one; `standalone/README.md` has the numbers.
@@ -52,5 +70,5 @@ Contents:
 
 Builds with Microsoft's compiler and on ARM; the Java, Python and JavaScript bindings; the Sphinx
 documentation build of 5.x. OpenCV's automatic builds will show these on the pull request.
-The OpenCV patch was built and tested with GCC 13 and clang 18 on x86-64. The stand-alone version was
-also tested on an Apple M5 Pro with AppleClang 21.
+The OpenCV patch was built and tested with GCC 13 and clang 18 on x86-64 (Intel Xeon with AVX-512, Intel
+Core i7-8665U with AVX2). The stand-alone version was also tested on an Apple M5 Pro with AppleClang 21.

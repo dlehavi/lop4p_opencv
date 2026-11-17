@@ -1,10 +1,12 @@
 // Single-sample statistics of the LOP4P consistency measure.
-// For each camera / distance / noise / scene type, draws correct samples (4 true matches with
+// For each camera / distance / noise / shape (scenes.hpp), draws correct samples (4 true matches with
 // image noise) and wrong samples (one image point replaced by a random point in the image), and
 // writes one CSV line per sample:
 //   kind,f,d,sigma,good,measure,spread,rot_err_deg
+// measure = the value solveLOP4P returns (m * s^2 * f, in pixels; +infinity without a pose)
 // spread = angular size of the 4-point sample: RMS distance between the unit rays (radians).
 #include <opencv2/geometry.hpp>
+#include "scenes.hpp"
 #include <cstdio>
 #include <cmath>
 
@@ -27,7 +29,7 @@ int main(int argc, char** argv)
     const double ds[] = { 3, 6, 12, 24 };
     const double sigmas[] = { 0.25, 0.5, 1, 2 };
     printf("kind,f,d,sigma,good,measure,spread,rot_err_deg\n");
-    for (int kind = 0; kind < 2; kind++)          // 0: points in a cube, 1: points on a square
+    for (int kind = 0; kind < NUM_KINDS; kind++)  // the shapes of scenes.hpp
         for (double f : fs)
             for (double d : ds)
                 for (double sigma : sigmas)
@@ -38,10 +40,11 @@ int main(int argc, char** argv)
                     for (int good = 1; good >= 0; good--)
                         for (int it = 0; it < N; it++)
                         {
+                            Shape shape;
+                            shape.draw(kind, rng);
                             std::vector<Point3d> P(4);
-                            for (auto& X : P)
-                                X = Point3d(rng.uniform(-1., 1.), rng.uniform(-1., 1.),
-                                            kind == 0 ? rng.uniform(-1., 1.) : 0.0);
+                            for (auto& X : P)   // two lines / two planes: each point on one of them at random
+                                X = shape.point<double>(kind >= 2 ? rng.uniform(0, 2) : 0, rng);
                             Vec3d axis(rng.gaussian(1), rng.gaussian(1), rng.gaussian(1));
                             Vec3d rgt = axis * (rng.uniform(0.0, CV_PI) / norm(axis));
                             Vec3d tgt(rng.uniform(-0.1, 0.1) * d, rng.uniform(-0.1, 0.1) * d, d);

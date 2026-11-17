@@ -1,9 +1,9 @@
 # Programs behind the measurements
 
 These produced the numbers in `modules/geometry/misc/p4p/README.md`, in the documentation and in the
-pull-request text. All use synthetic data with fixed random seeds. Build each against OpenCV 5.x with
-the patch applied (`opencv_geometry`, `opencv_imgproc`, `opencv_core`); the numbers quoted with a final
-polish need OpenCV built with Eigen or LAPACK.
+pull-request text. All use synthetic data with fixed random seeds, on the four object shapes of
+`scenes.hpp` (cube, square, two lines, two planes). `CMakeLists.txt` builds them against OpenCV 5.x with
+the patch applied; the numbers quoted with a final polish need OpenCV built with Eigen or LAPACK.
 
 How the errors are stated, in every table: the rotation error is the angle between the estimated and
 the true rotation; the translation error is the distance between the estimated and the true translation,
@@ -12,7 +12,7 @@ below), over all cases, none left out.
 
 | program | what it measures | analysis |
 |---|---|---|
-| `ransac_final.cpp` | `solvePnPRansac`: `USAC_DEFAULT` (P3P) against `SOLVEPNP_LOP4P`, on the patched library as it is (`ransac_final 180 0 > final_eigen_3sigma.csv`, `ransac_final 180 1 > final_eigen_8px.csv`; 34,560 scenes each) | `python3 analyze_final.py final_eigen_3sigma.csv final_eigen_8px.csv` |
+| `ransac_final.cpp` | `solvePnPRansac`: `USAC_DEFAULT` (P3P) against `SOLVEPNP_LOP4P`, on the patched library as it is (`ransac_final 180 0 > final_eigen_3sigma.csv`, `ransac_final 180 1 > final_eigen_8px.csv`; 69,120 scenes each) | `python3 analyze_final.py final_eigen_3sigma.csv final_eigen_8px.csv` |
 | `ransac_stages.cpp` | both solvers with USAC's local optimization and final polish switched on and off (`ransac_stages 60 0 > stages_3sigma.csv`, `ransac_stages 30 1 > stages_8px.csv`) | `python3 analyze_stages.py stages_3sigma.csv stages_8px.csv` |
 | `ransac_factor.cpp` | LOP4P by rejection factor, under the settings of the patch (`ransac_factor 30 0 > factor_3sigma.csv`, `ransac_factor 30 1 > factor_8px.csv`) | `python3 analyze_factor.py factor_3sigma.csv factor_8px.csv` |
 | `accuracy_4points.cpp` | accuracy of a single `solvePnP` call on 4 points: P3P, AP3P, LOP4P, SQPNP and (flat objects) IPPE on the same points; LOP4P and P3P again on the samples that pass the rejection rule; the share of mirror-image solutions | prints a table |

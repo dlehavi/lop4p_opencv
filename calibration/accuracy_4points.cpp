@@ -2,17 +2,20 @@
 // methods. Every method gets the same points. One line per (shape, distance, noise, method):
 //   share of trials without a pose, then median / mean / 95th percentile of the rotation error
 //   (degrees) and of the translation error (percent of the true distance), over the trials with a pose.
-// Scenes: 4 points in a cube of side 2 ("general") or in a square of side 2 ("flat"), random
-// rotation, camera f = 800 px at the given distance range, Gaussian image noise.
+// Scenes: 4 points drawn from one of the shapes of scenes.hpp (cube, square, two lines, two planes;
+// for two lines and two planes each point is on one of the two at random, and a new shape is drawn
+// for each sample), random rotation, camera f = 800 px at the given distance range, Gaussian image
+// noise. IPPE is run on the square only, where all samples are coplanar.
 // Two more lines per setting use the measure that solveLOP4P returns: "LOP4P*" is LOP4P on the
 // samples whose measure is at most 9 sigma (the rule of solvePnPRansac with an inlier threshold of
 // 3 sigma), and "P3P*" is P3P on the same samples. Their "no pose" column is the share of samples
 // the rule drops.
-// For "general" scenes a last line counts the LOP4P poses that are more than 10 degrees off, and how
+// For all shapes but the square a last line counts, over the samples that are not coplanar, the LOP4P poses that are more than 10 degrees off, and how
 // many of them come from a mirror-image solution: the four points reconstructed from the returned
 // depths have the opposite handedness to the object points.
 // Usage: accuracy_4points [trials = 20000]
 #include <opencv2/geometry.hpp>
+#include "scenes.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -49,21 +52,24 @@ int main(int argc, char** argv)
     const Method methods[] = { { "P3P", SOLVEPNP_P3P, false }, { "AP3P", SOLVEPNP_AP3P, false }, { "LOP4P", SOLVEPNP_LOP4P, false },
                                { "SQPNP", SOLVEPNP_SQPNP, false }, { "IPPE", SOLVEPNP_IPPE, true } };
     const int nMethods = sizeof(methods) / sizeof(methods[0]);
-    printf("%-8s %-9s %-6s %-6s %8s | %23s | %23s\n", "shape", "distance", "noise", "method", "no pose", "rotation error, degrees", "translation error, %");
-    printf("%-8s %-9s %-6s %-6s %8s | %7s %7s %7s | %7s %7s %7s\n", "", "", "px", "", "%", "median", "mean", "95%", "median", "mean", "95%");
-    for (int flat = 0; flat < 2; flat++)
+    printf("%-10s %-9s %-6s %-6s %8s | %23s | %23s\n", "shape", "distance", "noise", "method", "no pose", "rotation error, degrees", "translation error, %");
+    printf("%-10s %-9s %-6s %-6s %8s | %7s %7s %7s | %7s %7s %7s\n", "", "", "px", "", "%", "median", "mean", "95%", "median", "mean", "95%");
+    for (int kind = 0; kind < NUM_KINDS; kind++)
     for (int far = 0; far < 2; far++)
     for (double sigma : { 0.5, 2.0 })
     {
-        RNG rng(0xacc + 16 * flat + far);   // same scenes for both noise levels
+        const bool flat = kind == 1;
+        RNG rng(0xacc + 16 * kind + far);   // same scenes for both noise levels
         std::vector<Stats> stats(nMethods);
         Stats keptLOP4P, keptP3P;   // samples with measure <= 9 sigma
         int gross = 0, grossMirrored = 0, solved = 0;
         for (int it = 0; it < trials; it++)
         {
             std::vector<Point3d> P(4);
+            Shape shape;
+            shape.draw(kind, rng);
             for (auto& X : P)
-                X = Point3d(rng.uniform(-1., 1.), rng.uniform(-1., 1.), flat ? 0.0 : rng.uniform(-1., 1.));
+                X = shape.point<double>(kind >= 2 ? rng.uniform(0, 2) : 0, rng);
             Vec3d axis(rng.gaussian(1), rng.gaussian(1), rng.gaussian(1));
             const Vec3d rgt = axis * (rng.uniform(0.0, CV_PI) / norm(axis));
             const Vec3d tgt(rng.uniform(-0.5, 0.5), rng.uniform(-0.5, 0.5), far ? rng.uniform(12.0, 24.0) : rng.uniform(4.0, 8.0));
@@ -83,8 +89,9 @@ int main(int argc, char** argv)
                     O[i] = Vec3d(P[i].x, P[i].y, P[i].z);
                 }
                 const double hB = (B[1] - B[0]).dot((B[2] - B[0]).cross(B[3] - B[0])), hO = (O[1] - O[0]).dot((O[2] - O[0]).cross(O[3] - O[0]));
-                solved++;
-                if (rotErrDeg(rv, rgt) > 10)
+                const bool coplanar = std::abs(hO) < 1e-6;   // three points on one line, for two lines
+                solved += !coplanar;
+                if (!coplanar && rotErrDeg(rv, rgt) > 10)
                 {
                     gross++;
                     grossMirrored += hB * hO < 0;
@@ -114,7 +121,7 @@ int main(int argc, char** argv)
         {
             if (methods[m].flatOnly && !flat)
                 continue;
-            printf("%-8s %-9s %-6.1f %-6s %8.2f |", flat ? "flat" : "general", far ? "12-24" : "4-8", sigma, methods[m].name, 100.0 * stats[m].noPose / trials);
+            printf("%-10s %-9s %-6.1f %-6s %8.2f |", KIND_NAMES[kind], far ? "12-24" : "4-8", sigma, methods[m].name, 100.0 * stats[m].noPose / trials);
             Stats::print3(stats[m].rot);
             printf(" |");
             Stats::print3(stats[m].trans);
@@ -122,14 +129,14 @@ int main(int argc, char** argv)
         }
         for (Stats* k : { &keptLOP4P, &keptP3P })
         {
-            printf("%-8s %-9s %-6.1f %-6s %8.2f |", flat ? "flat" : "general", far ? "12-24" : "4-8", sigma, k == &keptLOP4P ? "LOP4P*" : "P3P*", 100.0 * k->noPose / trials);
+            printf("%-10s %-9s %-6.1f %-6s %8.2f |", KIND_NAMES[kind], far ? "12-24" : "4-8", sigma, k == &keptLOP4P ? "LOP4P*" : "P3P*", 100.0 * k->noPose / trials);
             Stats::print3(k->rot);
             printf(" |");
             Stats::print3(k->trans);
             printf("\n");
         }
         if (!flat)
-            printf("         LOP4P poses more than 10 degrees off: %d of %d (%.1f%%); from a mirror-image solution: %d (%.0f%% of them)\n",
+            printf("           LOP4P poses more than 10 degrees off, of the samples that are not coplanar: %d of %d (%.1f%%); from a mirror-image solution: %d (%.0f%% of them)\n",
                    gross, solved, 100.0 * gross / solved, grossMirrored, gross ? 100.0 * grossMirrored / gross : 0.0);
         printf("\n");
         fflush(stdout);

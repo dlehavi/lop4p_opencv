@@ -1,5 +1,6 @@
 // LOP4P by rejection factor, with the settings of the patch (no local optimization, 3 polish rounds).
-// Scenes: 500 points in a cube or on a square, focal length 400-3200 px, object 3-24 object sizes away,
+// Scenes: 500 points in a cube, on a square, on two lines or on two planes (scenes.hpp, each about 2 across),
+// focal length 400-3200 px, object at a distance of 3-24,
 // 30/50/70% wrong matches, noise 0.5 or 2 px. Each scene is generated once and solved by every method.
 // Usage: ransac_factor <scenes per setting> <0: inlier threshold 3 sigma | 1: 8 px>   (CSV on standard output)
 // One CSV line per (scene, method):
@@ -7,6 +8,7 @@
 // Needs the library built with measurement_hooks.diff applied (environment variables that switch USAC's
 // local optimization, the rounds of the final polish, and the rejection factor).
 #include <opencv2/geometry.hpp>
+#include "scenes.hpp"
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -33,7 +35,7 @@ int main(int argc, char** argv)
     for (const char* k : { "1", "2", "3", "5", "10", "1e9" }) methods.push_back({ std::string("k") + k, SOLVEPNP_LOP4P, k, "" });
     RNG rng(424242);
     printf("kind,f,d,outliers,sigma,scene,method,time_ms,ok,rot_err_deg,trans_rel_err,recall,precision\n");
-    for (int kind = 0; kind < 2; kind++)
+    for (int kind = 0; kind < NUM_KINDS; kind++)
     for (double f : { 400., 800., 1600., 3200. })
     for (double d : { 3., 6., 12., 24. })
     for (double share : { 0.3, 0.5, 0.7 })
@@ -44,9 +46,11 @@ int main(int argc, char** argv)
         const int nOut = cvRound(n * share);
         for (int sc = 0; sc < trials; sc++)
         {
+            Shape shape;
+            shape.draw(kind, rng);
             std::vector<Point3f> P(n);
-            for (auto& X : P)
-                X = Point3f(rng.uniform(-1.f, 1.f), rng.uniform(-1.f, 1.f), kind == 0 ? rng.uniform(-1.f, 1.f) : 0.f);
+            for (int i = 0; i < n; i++)
+                P[i] = shape.point<float>(i % 2, rng);   // two lines / two planes: alternate between them
             Vec3d axis(rng.gaussian(1), rng.gaussian(1), rng.gaussian(1));
             Vec3d rgt = axis * (rng.uniform(0.0, CV_PI) / norm(axis));
             Vec3d tgt(rng.uniform(-0.1, 0.1) * d, rng.uniform(-0.1, 0.1) * d, d);
