@@ -1,6 +1,6 @@
 **Title:** geometry: four-point pose solver of Lehavi–Osserman (SOLVEPNP_LOP4P, solveLOP4P)
 
-Discussed in #ISSUE_NUMBER.  <!-- replace with the number of the issue -->
+Discussed in #30950.
 
 ### Summary
 

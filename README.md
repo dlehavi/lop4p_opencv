@@ -6,7 +6,7 @@ Contents:
 |---|---|
 | `opencv-5.x-lop4p.diff` | the change, against OpenCV's `5.x` branch (checked on the head of 12 November 2026) |
 | `ISSUE.md` | text for the issue to open first, laid out for OpenCV's feature-request form |
-| `PR_DESCRIPTION.md` | text for the pull request; fill in the issue number |
+| `PR_DESCRIPTION.md` | text for the pull request (refers to issue #30950) |
 | `calibration/` | the programs behind every measurement quoted in the patch and the texts; attach it to the pull request (the in-tree README refers to it) |
 | `standalone/` | the same solver as plain C++ with no dependencies, with a second entry point that solves many configurations per call. It is not part of the OpenCV change; one paragraph of the in-tree README quotes its timing, so attach it too (see its `README.md`) |
 
