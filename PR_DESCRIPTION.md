@@ -115,7 +115,7 @@ Four points in a cube of side 2, at a distance of 4 to 8.
 **Machines.**
 
 * The OpenCV patch: every table above is from an Intel Core i7-8665U (AVX2). An earlier run on an Intel Xeon (2.1 GHz, AVX-512), on the cube and square scenes, gave practically the same errors on the same scenes (the scenes more than 5° off differed by one in 34,560) and the same time ratios (5.9 times against `USAC_DEFAULT` there, 6.2 times here on those scenes).
-* The stand-alone copy of the solver (attached, not part of the patch) was also run on an Apple M5 Pro (NEON, AppleClang 21), with all its tests passing.
+* The stand-alone copy of the solver ([`standalone/`](https://github.com/dlehavi/lop4p_opencv/tree/pr-v1/standalone), not part of the patch) was also run on an Apple M5 Pro (NEON, AppleClang 21), with all its tests passing.
 
 **One sample per call against a batch.** The patch evaluates the four quadratics of one sample in four SIMD lanes, because USAC draws and tests one sample at a time. The stand-alone copy also has a batch entry point, with one sample per lane. Time of the polynomial part per sample (`standalone/bench_lop4p.cpp`, best of 9 runs):
 
@@ -136,7 +136,7 @@ Both layouts return identical numbers. The batch would save 0.04 to 0.12 µs per
 * `src/p4p_q0_coeffs.inl`: generated straight-line code for the three coefficients, 303 operations with shared subexpressions (the paper reports 385 for separate graphs). `misc/p4p/gen_p4p_q0.py` produces it from the polynomials of Appendix B. Before writing, it checks in exact rational arithmetic that its evaluation graph equals the polynomials, and that for consistent data the true squared depths are roots of the four quadratics the solver evaluates.
 * `src/usac/pnp_solver.cpp`, `src/usac/ransac_solvers.cpp`, `src/usac.hpp`: the `LOP4PSolver` minimal solver, the internal estimator value `LOP4P`, and its settings. `getIndependentInliers` assumed PnP samples of 3 points; for LOP4P it uses 4.
 * Documentation for users: the reference entry of `solveLOP4P` (the measure, its distribution, the rejection rule, the accuracy of a single solve), notes for `solvePnP`, `solvePnPGeneric` and `solvePnPRansac`, a section on the PnP overview page, a paragraph in the USAC tutorial, and the paper in `geometry.bib`. The doxygen build gives no warnings.
-* Documentation for maintainers: `misc/p4p/README.md` records each design choice with its measurements, and the comments at the constants summarize them. The programs behind the measurements are attached to this pull request.
+* Documentation for maintainers: `misc/p4p/README.md` records each design choice with its measurements, and the comments at the constants summarize them. The programs behind the measurements are in [`calibration/`](https://github.com/dlehavi/lop4p_opencv/tree/pr-v1/calibration) of github.com/dlehavi/lop4p_opencv (tag `pr-v1`).
 
 ### Not tested by me
 

@@ -4,11 +4,11 @@ Contents:
 
 | file | what it is |
 |---|---|
-| `opencv-5.x-lop4p.diff` | the change, against OpenCV's `5.x` branch (checked on the head of 12 November 2026) |
+| `opencv-5.x-lop4p.diff` | the change, against OpenCV's `5.x` branch (checked on the head of 18 December 2026, 7c255ac0) |
 | `ISSUE.md` | text for the issue to open first, laid out for OpenCV's feature-request form |
 | `PR_DESCRIPTION.md` | text for the pull request (refers to issue #30950) |
-| `calibration/` | the programs behind every measurement quoted in the patch and the texts; attach it to the pull request (the in-tree README refers to it) |
-| `standalone/` | the same solver as plain C++ with no dependencies, with a second entry point that solves many configurations per call. It is not part of the OpenCV change; one paragraph of the in-tree README quotes its timing, so attach it too (see its `README.md`) |
+| `calibration/` | the programs behind every measurement quoted in the patch and the texts; the pull request and the in-tree README link to it |
+| `standalone/` | the same solver as plain C++ with no dependencies, with a second entry point that solves many configurations per call. It is not part of the OpenCV change; one paragraph of the in-tree README quotes its timing and links to it (see its `README.md`) |
 
 ## Steps
 
@@ -26,8 +26,8 @@ Contents:
        make opencv_test_geometry opencv_perf_geometry
        ./bin/opencv_test_geometry --gtest_filter='*LOP4P*:*PnP*'
 
-4. Open the pull request against `5.x` with `PR_DESCRIPTION.md`, and attach the `calibration` and `standalone`
-   folders as one zip (the in-tree README refers to both).
+4. Open the pull request against `5.x` with `PR_DESCRIPTION.md`. It and the in-tree README link to the
+   `calibration` and `standalone` folders of this repository at the tag `pr-v1`, so nothing is attached.
 
 ## What changed since the previous version
 

@@ -1,5 +1,5 @@
 diff --git a/doc/tutorials/calib3d/usac.markdown b/doc/tutorials/calib3d/usac.markdown
-index 98526f6..8bfae87 100644
+index 98526f66..8bfae874 100644
 --- a/doc/tutorials/calib3d/usac.markdown
 +++ b/doc/tutorials/calib3d/usac.markdown
 @@ -173,6 +173,16 @@ components:
@@ -20,7 +20,7 @@ index 98526f6..8bfae87 100644
  Also, the framework can be run in parallel. The parallelization is done
  in the way that multiple RANSACs are created and they share two atomic
 diff --git a/modules/geometry/CMakeLists.txt b/modules/geometry/CMakeLists.txt
-index d92de29..31401a2 100644
+index d92de297..31401a26 100644
 --- a/modules/geometry/CMakeLists.txt
 +++ b/modules/geometry/CMakeLists.txt
 @@ -4,6 +4,8 @@ set(debug_modules "")
@@ -33,7 +33,7 @@ index d92de29..31401a2 100644
      WRAP java objc python js
  )
 diff --git a/modules/geometry/doc/geometry.bib b/modules/geometry/doc/geometry.bib
-index 12466c2..0e9b86f 100644
+index 12466c27..0e9b86f8 100644
 --- a/modules/geometry/doc/geometry.bib
 +++ b/modules/geometry/doc/geometry.bib
 @@ -74,3 +74,13 @@
@@ -51,7 +51,7 @@ index 12466c2..0e9b86f 100644
 +  url={https://doi.org/10.1007/s11263-025-02660-8}
 +}
 diff --git a/modules/geometry/doc/solvePnP.markdown b/modules/geometry/doc/solvePnP.markdown
-index 6c429cd..c74cf22 100644
+index 6c429cd3..c74cf22d 100644
 --- a/modules/geometry/doc/solvePnP.markdown
 +++ b/modules/geometry/doc/solvePnP.markdown
 @@ -123,6 +123,10 @@ It requires 4 coplanar object points defined in the following order:
@@ -124,7 +124,7 @@ index 6c429cd..c74cf22 100644
  
  ## Pose refinement
 diff --git a/modules/geometry/include/opencv2/geometry/3d.hpp b/modules/geometry/include/opencv2/geometry/3d.hpp
-index b1a495d..e71db8f 100644
+index b1a495da..e71db8f5 100644
 --- a/modules/geometry/include/opencv2/geometry/3d.hpp
 +++ b/modules/geometry/include/opencv2/geometry/3d.hpp
 @@ -398,6 +398,8 @@ enum SolvePnPMethod {
@@ -273,10 +273,10 @@ index b1a495d..e71db8f 100644
         global solution to converge.
 diff --git a/modules/geometry/misc/p4p/README.md b/modules/geometry/misc/p4p/README.md
 new file mode 100644
-index 0000000..20d78f1
+index 00000000..6b1a8ad4
 --- /dev/null
 +++ b/modules/geometry/misc/p4p/README.md
-@@ -0,0 +1,382 @@
+@@ -0,0 +1,383 @@
 +# LOP4P: notes on the implementation and its tuning
 +
 +Implementation of the four-point method of D. Lehavi and B. Osserman, "A polynomial formula for the
@@ -291,7 +291,7 @@ index 0000000..20d78f1
 +built with Eigen unless a table says otherwise. The same programs on an Intel Xeon (2.1 GHz, AVX-512), on
 +the cube and square scenes, gave practically the same errors on the same scenes (the scenes more than
 +5 degrees off differed by one) and the same time ratios. The programs
-+that produced them are attached to the pull request that added the method.
++that produced them are in https://github.com/dlehavi/lop4p_opencv/tree/pr-v1/calibration.
 +
 +* Rotation error: the angle between the estimated and the true rotation, in degrees.
 +* Translation error: the distance between the estimated and the true translation, in percent of the
@@ -351,7 +351,8 @@ index 0000000..20d78f1
 +
 +*Why one sample per call.* The other way to use SIMD is to put a different sample in each lane and
 +solve many samples per call. That layout is faster per sample: with the same generated code, a
-+stand-alone copy of the solver (attached to the pull request) takes, per sample, for the polynomial part:
++stand-alone copy of the solver
++(https://github.com/dlehavi/lop4p_opencv/tree/pr-v1/standalone) takes, per sample, for the polynomial part:
 +
 +| machine | one sample per call (as here) | one sample per lane |
 +|---|---|---|
@@ -661,7 +662,7 @@ index 0000000..20d78f1
 +RANSAC loop around `cv::solveLOP4P`, which returns the measure.
 diff --git a/modules/geometry/misc/p4p/gen_p4p_q0.py b/modules/geometry/misc/p4p/gen_p4p_q0.py
 new file mode 100644
-index 0000000..92ea6ae
+index 00000000..92ea6ae9
 --- /dev/null
 +++ b/modules/geometry/misc/p4p/gen_p4p_q0.py
 @@ -0,0 +1,285 @@
@@ -951,11 +952,11 @@ index 0000000..92ea6ae
 +if __name__ == "__main__":
 +    main()
 diff --git a/modules/geometry/perf/perf_pnp.cpp b/modules/geometry/perf/perf_pnp.cpp
-index 302d364..1819198 100644
+index 3a700278..f070b53a 100644
 --- a/modules/geometry/perf/perf_pnp.cpp
 +++ b/modules/geometry/perf/perf_pnp.cpp
-@@ -151,4 +151,85 @@ PERF_TEST_P(PointsNum, DISABLED_SolvePnPRansac, testing::Values(5, 3*9, 7*13))
-     SANITY_CHECK(tvec, 1e-6);
+@@ -156,4 +156,85 @@ PERF_TEST_P(PointsNum, SolvePnPRansac, testing::Values(5, 3*9, 7*13))
+     SANITY_CHECK_NOTHING();
  }
  
 +// Four-point solvers on the same 4 correspondences (no regression data: speed only).
@@ -1042,7 +1043,7 @@ index 302d364..1819198 100644
  } // namespace
 diff --git a/modules/geometry/src/p4p.dispatch.cpp b/modules/geometry/src/p4p.dispatch.cpp
 new file mode 100644
-index 0000000..5477055
+index 00000000..54770557
 --- /dev/null
 +++ b/modules/geometry/src/p4p.dispatch.cpp
 @@ -0,0 +1,145 @@
@@ -1193,7 +1194,7 @@ index 0000000..5477055
 +} // namespace cv
 diff --git a/modules/geometry/src/p4p.hpp b/modules/geometry/src/p4p.hpp
 new file mode 100644
-index 0000000..fee8a8a
+index 00000000..fee8a8ad
 --- /dev/null
 +++ b/modules/geometry/src/p4p.hpp
 @@ -0,0 +1,56 @@
@@ -1255,7 +1256,7 @@ index 0000000..fee8a8a
 +#endif // OPENCV_GEOMETRY_P4P_HPP
 diff --git a/modules/geometry/src/p4p.simd.hpp b/modules/geometry/src/p4p.simd.hpp
 new file mode 100644
-index 0000000..3e53b75
+index 00000000..3e53b752
 --- /dev/null
 +++ b/modules/geometry/src/p4p.simd.hpp
 @@ -0,0 +1,267 @@
@@ -1528,7 +1529,7 @@ index 0000000..3e53b75
 +}} // namespace cv::p4p
 diff --git a/modules/geometry/src/p4p_q0_coeffs.inl b/modules/geometry/src/p4p_q0_coeffs.inl
 new file mode 100644
-index 0000000..827620f
+index 00000000..827620f5
 --- /dev/null
 +++ b/modules/geometry/src/p4p_q0_coeffs.inl
 @@ -0,0 +1,327 @@
@@ -1860,10 +1861,10 @@ index 0000000..827620f
 +    x2 = t302;
 +}
 diff --git a/modules/geometry/src/solvepnp.cpp b/modules/geometry/src/solvepnp.cpp
-index 4251927..8e6f536 100644
+index a0e8aaf4..c1594a25 100644
 --- a/modules/geometry/src/solvepnp.cpp
 +++ b/modules/geometry/src/solvepnp.cpp
-@@ -196,6 +196,12 @@ bool solvePnPRansac(InputArray _opoints, InputArray _ipoints,
+@@ -206,6 +206,12 @@ bool solvePnPRansac(InputArray _opoints, InputArray _ipoints,
      int npoints = std::max(opoints.checkVector(3, CV_32F), opoints.checkVector(3, CV_64F));
      CV_Assert( npoints >= 4 && npoints == std::max(ipoints.checkVector(2, CV_32F), ipoints.checkVector(2, CV_64F)) );
  
@@ -1876,7 +1877,7 @@ index 4251927..8e6f536 100644
      CV_Assert(opoints.isContinuous());
      CV_Assert(opoints.depth() == CV_32F || opoints.depth() == CV_64F);
      CV_Assert((opoints.rows == 1 && opoints.channels() == 3) || opoints.cols*opoints.channels() == 3);
-@@ -213,7 +219,7 @@ bool solvePnPRansac(InputArray _opoints, InputArray _ipoints,
+@@ -223,7 +229,7 @@ bool solvePnPRansac(InputArray _opoints, InputArray _ipoints,
      int model_points = 5;
      int ransac_kernel_method = SOLVEPNP_EPNP;
  
@@ -1885,7 +1886,7 @@ index 4251927..8e6f536 100644
      {
          model_points = 4;
          ransac_kernel_method = flags;
-@@ -961,9 +967,19 @@ int solvePnPGeneric( InputArray _opoints, InputArray _ipoints,
+@@ -989,9 +995,19 @@ int solvePnPGeneric( InputArray _opoints, InputArray _ipoints,
          sqpnp::PoseSolver solver;
          solver.solve(opoints, undistortedPoints, vec_rvecs, vec_tvecs);
      }
@@ -1907,7 +1908,7 @@ index 4251927..8e6f536 100644
      CV_Assert(vec_rvecs.size() == vec_tvecs.size());
  
 diff --git a/modules/geometry/src/usac.hpp b/modules/geometry/src/usac.hpp
-index 35efdad..5f2ee4c 100644
+index 35efdade..5f2ee4c4 100644
 --- a/modules/geometry/src/usac.hpp
 +++ b/modules/geometry/src/usac.hpp
 @@ -6,7 +6,7 @@
@@ -1952,7 +1953,7 @@ index 35efdad..5f2ee4c 100644
                        InputArray cameraMatrix1,
                        int method, double prob,
 diff --git a/modules/geometry/src/usac/pnp_solver.cpp b/modules/geometry/src/usac/pnp_solver.cpp
-index f699e7c..8fd86b4 100644
+index a85d04cc..0ccbc2c1 100644
 --- a/modules/geometry/src/usac/pnp_solver.cpp
 +++ b/modules/geometry/src/usac/pnp_solver.cpp
 @@ -4,6 +4,7 @@
@@ -2024,7 +2025,7 @@ index f699e7c..8fd86b4 100644
  
  #if defined(__APPLE__) && defined(__clang__)
 diff --git a/modules/geometry/src/usac/ransac_solvers.cpp b/modules/geometry/src/usac/ransac_solvers.cpp
-index 671d9d3..1836e33 100644
+index 0e6899ce..377c6c8b 100644
 --- a/modules/geometry/src/usac/ransac_solvers.cpp
 +++ b/modules/geometry/src/usac/ransac_solvers.cpp
 @@ -24,6 +24,30 @@ UsacParams::UsacParams() {
@@ -2083,7 +2084,7 @@ index 671d9d3..1836e33 100644
      else
          CV_Error(cv::Error::StsNotImplemented, "Method for independent inliers is not implemented for this problem");
      if (num_inliers_ <= sample_size) return 0; // minimal sample size generates model
-@@ -1218,6 +1249,14 @@ void setParameters (int flag, Ptr<Model> &params, EstimationMethod estimator, do
+@@ -1222,6 +1253,14 @@ void setParameters (int flag, Ptr<Model> &params, EstimationMethod estimator, do
              params->setLOIterations(10);
          params->setLOIterativeIters(0);
          params->setFinalLSQ(3);
@@ -2098,7 +2099,7 @@ index 671d9d3..1836e33 100644
      }
  
      params->maskRequired(mask_needed);
-@@ -1274,13 +1313,12 @@ Mat findEssentialMat (InputArray points1, InputArray points2, InputArray cameraM
+@@ -1278,13 +1317,12 @@ Mat findEssentialMat (InputArray points1, InputArray points2, InputArray cameraM
      return Mat();
  }
  
@@ -2116,7 +2117,7 @@ index 671d9d3..1836e33 100644
      Ptr<RansacOutput> ransac_output;
      if (run(params, imagePoints, objectPoints,
              ransac_output, cameraMatrix, noArray(), distCoeffs, noArray())) {
-@@ -1300,6 +1338,23 @@ bool solvePnPRansac( InputArray objectPoints, InputArray imagePoints,
+@@ -1304,6 +1342,23 @@ bool solvePnPRansac( InputArray objectPoints, InputArray imagePoints,
      return false;
  }
  
@@ -2140,7 +2141,7 @@ index 671d9d3..1836e33 100644
  Mat estimateAffine2D(InputArray from, InputArray to, OutputArray mask, int method,
          double thr, int max_iters, double conf, int /*refineIters*/) {
      Ptr<Model> params;
-@@ -1419,6 +1474,9 @@ public:
+@@ -1423,6 +1478,9 @@ public:
              case (EstimationMethod::P6P):
                  avg_num_models = 1; model_est_to_ver_time = 300;
                  sample_size = 6; est_error = ErrorMetric ::RERPOJ; break;
@@ -2150,7 +2151,7 @@ index 671d9d3..1836e33 100644
              case (EstimationMethod::PLANE):
                  avg_num_models = 1; model_est_to_ver_time = 100;
                  sample_size = 3; est_error = ErrorMetric ::POINT_TO_PLANE; break;
-@@ -1432,7 +1490,8 @@ public:
+@@ -1436,7 +1494,8 @@ public:
              polisher = PolishingMethod::MAGSAC;
  
          // for PnP problem we can use only KNN graph
@@ -2160,7 +2161,7 @@ index 671d9d3..1836e33 100644
              polisher = LSQ_POLISHER;
              neighborsType = NeighborSearchMethod::NEIGH_FLANN_KNN;
              k_nearest_neighbors = 2;
-@@ -1513,7 +1572,8 @@ public:
+@@ -1517,7 +1576,8 @@ public:
      bool isHomography () const override { return estimator == EstimationMethod::HOMOGRAPHY; }
      bool isEssential () const override { return estimator == EstimationMethod::ESSENTIAL; }
      bool isPnP() const override {
@@ -2172,7 +2173,7 @@ index 671d9d3..1836e33 100644
  
 diff --git a/modules/geometry/test/test_solvep4p.cpp b/modules/geometry/test/test_solvep4p.cpp
 new file mode 100644
-index 0000000..4a0cbbf
+index 00000000..4a0cbbf2
 --- /dev/null
 +++ b/modules/geometry/test/test_solvep4p.cpp
 @@ -0,0 +1,310 @@
@@ -2487,7 +2488,7 @@ index 0000000..4a0cbbf
 +
 +}} // namespace
 diff --git a/modules/geometry/test/test_solvepnp_ransac.cpp b/modules/geometry/test/test_solvepnp_ransac.cpp
-index 81e6297..9e79232 100644
+index 57c2ef6c..9702807f 100644
 --- a/modules/geometry/test/test_solvepnp_ransac.cpp
 +++ b/modules/geometry/test/test_solvepnp_ransac.cpp
 @@ -189,6 +189,8 @@ static std::string printMethod(int method)
